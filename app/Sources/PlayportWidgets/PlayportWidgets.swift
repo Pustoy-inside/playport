@@ -7,11 +7,7 @@ import DownloadActivity
 import SwiftUI
 import WidgetKit
 
-@_cdecl("pp_widgets_main")
-public func ppWidgetsMain() {
-    PlayportWidgets.main()
-}
-
+@main
 struct PlayportWidgets: WidgetBundle {
     var body: some Widget {
         DownloadLiveActivity()

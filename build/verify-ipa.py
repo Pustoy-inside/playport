@@ -390,6 +390,11 @@ def jit_helper_checks(app, info, signed, profile=True):
     wm = macho(widgets / winfo["CFBundleExecutable"])
     check(wm["cpu"] == 0x0100000c and wm["ftype"] == 2,
           "live-activity: the widget extension's executable is arm64 MH_EXECUTE")
+    check(winfo.get("CFBundlePackageType") == "XPC!" and wm["flags"] & 0x02000000 != 0,
+          "live-activity: widget is XPC! with MH_APP_EXTENSION_SAFE")
+    check(any(lib.endswith("/WidgetKit.framework/WidgetKit") for lib in wm["dylibs"])
+          and b"PlayportCheck" in wm["data"] and b"PlayportDownloadAttributes" in wm["data"],
+          "live-activity: WidgetKit, gallery widget and download attributes survived linking")
     ext = app / "PlugIns/PlayportJIT.appex"
     einfo = plistlib.loads((ext / "Info.plist").read_bytes())
     nse = einfo.get("NSExtension", {})

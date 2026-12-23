@@ -168,12 +168,9 @@ let package = Package(
         .target(name: "JITHelperXPC", dependencies: ["SharedMemory"],
                 swiftSettings: release ? [.define("PLAYPORT_RELEASE")] : []),
         .target(name: "PlayportJITEntry"),
-        // Dishnur: the download Live Activity: its data (both sides), the widget extension's
-        // entry and its views.
         .target(name: "DownloadActivity", swiftSettings: [.swiftLanguageMode(.v5)]),
-        .target(name: "PlayportWidgetsEntry"),
-        .target(name: "PlayportWidgets", dependencies: ["DownloadActivity", "PlayportWidgetsEntry"],
-                swiftSettings: [.swiftLanguageMode(.v5)]),
+        .target(name: "PlayportWidgets", dependencies: ["DownloadActivity"],
+                swiftSettings: [.swiftLanguageMode(.v5), .unsafeFlags(["-application-extension"])]),
         .target(
             name: "PlayportJIT",
             dependencies: ["StikJIT", "JITHelperXPC", "PlayportJITEntry", "SharedMemory"],

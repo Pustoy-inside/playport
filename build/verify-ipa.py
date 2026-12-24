@@ -191,7 +191,9 @@ def macho(path):
     off = 32
     for _ in range(ncmds):
         cmd, size = struct.unpack_from("<II", d, off)
-        if cmd == 0x32:  # LC_BUILD_VERSION
+        if cmd == 0x80000028:  # LC_MAIN
+            m["entryoff"] = struct.unpack_from("<Q", d, off + 8)[0]
+        elif cmd == 0x32:  # LC_BUILD_VERSION
             plat, minos, sdk = struct.unpack_from("<III", d, off + 8)
             m["build"] = (plat, minos, sdk)
         elif cmd == 0x2c:  # LC_ENCRYPTION_INFO_64
@@ -390,8 +392,10 @@ def jit_helper_checks(app, info, signed, profile=True):
     wm = macho(widgets / winfo["CFBundleExecutable"])
     check(wm["cpu"] == 0x0100000c and wm["ftype"] == 2,
           "live-activity: the widget extension's executable is arm64 MH_EXECUTE")
-    check(winfo.get("CFBundlePackageType") == "XPC!" and wm["flags"] & 0x02000000 != 0,
-          "live-activity: widget is XPC! with MH_APP_EXTENSION_SAFE")
+    # ld64 writes MH_APP_EXTENSION_SAFE only for dylibs. The widget is MH_EXECUTE.
+    check(winfo.get("CFBundlePackageType") == "XPC!", "live-activity: widget package is XPC!")
+    check(0 < wm.get("entryoff", 0) < len(wm["data"]) and b"_NSExtensionMain" not in wm["data"],
+          "live-activity: widget has LC_MAIN and no legacy NSExtensionMain reference")
     check(any(lib.endswith("/WidgetKit.framework/WidgetKit") for lib in wm["dylibs"])
           and b"PlayportCheck" in wm["data"] and b"PlayportDownloadAttributes" in wm["data"],
           "live-activity: WidgetKit, gallery widget and download attributes survived linking")

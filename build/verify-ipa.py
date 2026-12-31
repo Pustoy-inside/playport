@@ -191,7 +191,9 @@ def macho(path):
     off = 32
     for _ in range(ncmds):
         cmd, size = struct.unpack_from("<II", d, off)
-        if cmd == 0x80000028:  # LC_MAIN
+        if cmd == 0x19 and d[off + 8:off + 24].rstrip(b"\0") == b"__TEXT":
+            m["text_vmaddr"] = struct.unpack_from("<Q", d, off + 24)[0]
+        elif cmd == 0x80000028:  # LC_MAIN
             m["entryoff"] = struct.unpack_from("<Q", d, off + 8)[0]
         elif cmd == 0x32:  # LC_BUILD_VERSION
             plat, minos, sdk = struct.unpack_from("<III", d, off + 8)
@@ -206,6 +208,26 @@ def macho(path):
             m["sig"] = struct.unpack_from("<II", d, off + 8)
         off += size
     return m
+
+
+def widget_bootstrap(path, image):
+    """Match the two entry points emitted by an Xcode WidgetKit target."""
+    if "text_vmaddr" not in image or "entryoff" not in image:
+        return False
+    entry = image["text_vmaddr"] + image["entryoff"]
+    output = subprocess.run(["llvm-objdump", "--macho", "--section-headers", "--indirect-symbols", str(path)],
+                            capture_output=True, text=True, check=True).stdout
+    if not re.search(r"(?m)^\s*\d+\s+__swift5_entry\s+0*[1-9a-fA-F]", output):
+        return False
+    in_stubs = False
+    for line in output.splitlines():
+        if line.startswith("Indirect symbols for"):
+            in_stubs = "(__TEXT,__stubs)" in line
+        elif in_stubs:
+            match = re.fullmatch(r"\s*0x([0-9a-fA-F]+)\s+\d+\s+_NSExtensionMain\s*", line)
+            if match and int(match[1], 16) == entry:
+                return True
+    return False
 
 
 def ver(v):
@@ -394,8 +416,8 @@ def jit_helper_checks(app, info, signed, profile=True):
           "live-activity: the widget extension's executable is arm64 MH_EXECUTE")
     # ld64 writes MH_APP_EXTENSION_SAFE only for dylibs. The widget is MH_EXECUTE.
     check(winfo.get("CFBundlePackageType") == "XPC!", "live-activity: widget package is XPC!")
-    check(0 < wm.get("entryoff", 0) < len(wm["data"]) and b"_NSExtensionMain" not in wm["data"],
-          "live-activity: widget has LC_MAIN and no legacy NSExtensionMain reference")
+    check(widget_bootstrap(widgets / winfo["CFBundleExecutable"], wm),
+          "live-activity: LC_MAIN targets Foundation NSExtensionMain and Swift entry is present")
     check(any(lib.endswith("/WidgetKit.framework/WidgetKit") for lib in wm["dylibs"])
           and b"PlayportCheck" in wm["data"] and b"PlayportDownloadAttributes" in wm["data"],
           "live-activity: WidgetKit, gallery widget and download attributes survived linking")

@@ -28,8 +28,10 @@ public enum SaveBackupLayout {
             if !token.isEmpty { root = String(token) }
             rest = rest[rest.index(after: end)...]
         }
-        let parts = rest.split(whereSeparator: { $0 == "/" || $0 == "\\" }).map(String.init)
-        guard !parts.isEmpty, !parts.contains(".."), !parts.contains(".") else { return nil }
+        let parts = String(rest).components(separatedBy: CharacterSet(charactersIn: "/\\")).filter { !$0.isEmpty }
+        guard !parts.isEmpty, ([root] + parts).allSatisfy({
+            $0 != "." && $0 != ".." && $0.rangeOfCharacter(from: CharacterSet(charactersIn: "/\\\0")) == nil
+        }) else { return nil }
         return ([root] + parts).joined(separator: "/")
     }
 

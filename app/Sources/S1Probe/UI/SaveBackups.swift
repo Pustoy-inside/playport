@@ -30,6 +30,8 @@ final class SaveBackups: ObservableObject {
 
     private static func log(_ line: String) { SteamUILog.logger.info("save-backup", line) }
 
+    private var selection = UUID()
+
     private init() {
         if let url = Self.resolve() { name = url.lastPathComponent }
     }
@@ -49,6 +51,7 @@ final class SaveBackups: ObservableObject {
         do {
             UserDefaults.standard.set(try url.bookmarkData(), forKey: Self.bookmarkKey)
             UserDefaults.standard.removeObject(forKey: Self.stampsKey)
+            selection = UUID()
             name = url.lastPathComponent
             Self.log("folder chosen: \(url.lastPathComponent)")
         } catch {
@@ -61,6 +64,7 @@ final class SaveBackups: ObservableObject {
     func forget() {
         UserDefaults.standard.removeObject(forKey: Self.bookmarkKey)
         UserDefaults.standard.removeObject(forKey: Self.stampsKey)
+        selection = UUID()
         name = nil
         last = nil
         Self.log("folder forgotten")
@@ -85,67 +89,23 @@ final class SaveBackups: ObservableObject {
         defer { if access { root.stopAccessingSecurityScopedResource() } }
         running = true
         defer { running = false }
-        var games = 0, files = 0
+        let current = selection
+        var games = 0, files = 0, incomplete = 0
         for t in due {
-            guard let n = await backUp(t, into: root) else { continue }
+            guard let app = t.appID else { continue }
+            let cloud = await SteamAccountModel.current?.service.saveFiles(
+                appID: app, roots: LibraryModel.cloudRoots(appID: app, installDir: t.installDir))
+            guard current == selection else { return }
+            let result = SaveBackup.run(game: t.displayName ?? t.name, root: root, cloud: cloud,
+                                        emulator: EmulatorStats.folder(LibraryModel.emulatorSaves, appID: app))
+            Self.log("\(t.name): \(result.copied) copied, \(result.failures) failed")
+            files += result.copied
+            guard result.complete else { incomplete += 1; continue }
             Self.stamps[t.id] = Date().timeIntervalSince1970
             games += 1
-            files += n
         }
-        last = "\(games) game\(games == 1 ? "" : "s"), \(files) file\(files == 1 ? "" : "s") · "
+        let status = incomplete == 0 ? "" : (files == 0 && games == 0 ? "Backup failed · " : "Partial backup · ")
+        last = status + "\(games) game\(games == 1 ? "" : "s"), \(files) file\(files == 1 ? "" : "s") · "
             + Date().formatted(date: .abbreviated, time: .shortened)
-    }
-
-    /// Copies one game's saves; the number of files, nil when its cloud rules cannot be read
-    /// now (Steam not signed in yet: tried again later).
-    private func backUp(_ t: InstalledTitle, into root: URL) async -> Int? {
-        guard let app = t.appID else { return nil }
-        let game = root.appendingPathComponent(SaveBackupLayout.folderName(t.displayName ?? t.name), isDirectory: true)
-        var cloud: [String: URL] = [:]
-        if let service = SteamAccountModel.current?.service {
-            guard let files = await service.saveFiles(appID: app,
-                                                      roots: LibraryModel.cloudRoots(appID: app, installDir: t.installDir))
-            else { Self.log("\(t.name): Steam's save rules not read now; later"); return nil }
-            cloud = files
-        }
-        var copied = 0
-        for (name, src) in cloud.sorted(by: { $0.key < $1.key }) {
-            guard let rel = SaveBackupLayout.path(forCloudName: name) else { continue }
-            if copy(src, to: game.appendingPathComponent(rel)) { copied += 1 }
-        }
-        let emulator = EmulatorStats.folder(LibraryModel.emulatorSaves, appID: app)
-        for (src, rel) in Self.files(under: emulator) {
-            if copy(src, to: game.appendingPathComponent(SaveBackupLayout.emulatorFolder, isDirectory: true)
-                .appendingPathComponent(rel)) { copied += 1 }
-        }
-        Self.log("\(t.name): \(copied) file(s) to \(game.lastPathComponent)")
-        return copied
-    }
-
-    /// Every file under `dir`, with its path below it.
-    private nonisolated static func files(under dir: URL) -> [(URL, String)] {
-        guard let walk = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: [.isRegularFileKey]) else { return [] }
-        let base = dir.standardizedFileURL.path
-        var out: [(URL, String)] = []
-        while let src = walk.nextObject() as? URL {
-            guard (try? src.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { continue }
-            let rel = String(src.standardizedFileURL.path.dropFirst(base.count))
-                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            if !rel.isEmpty { out.append((src, rel)) }
-        }
-        return out
-    }
-
-    private func copy(_ src: URL, to dest: URL) -> Bool {
-        let fm = FileManager.default
-        do {
-            try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
-            try fm.copyItem(at: src, to: dest)
-            return true
-        } catch {
-            Self.log("\(src.lastPathComponent): not copied: \(error.localizedDescription)")
-            return false
-        }
     }
 }

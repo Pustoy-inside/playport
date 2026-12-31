@@ -137,6 +137,23 @@ class PolicyRegressions(unittest.TestCase):
         self.workflow.write_text("# explanation\n\n" + APPROVED_CHECKS + "\n# end\n", encoding="utf-8")
         self.assertEqual(workflow_problems(self.directory), [])
 
+    def test_personal_runner_and_xcode_policy(self):
+        personal = self.directory / "personal-ipa.yml"
+        runner = "runs-on: ${{ inputs.macos_runner == 'macos-26-intel' && 'macos-26-intel' || 'macos-26' }}"
+        self.assertEqual(APPROVED_PERSONAL.count(runner), 2)
+        for old, new in (
+            ("- macos-26-intel", "- macos-26-intel\n          - self-hosted"),
+            ("default: macos-26", "default: self-hosted"),
+            (runner, "runs-on: ${{ inputs.macos_runner }}"),
+            (runner, "runs-on: self-hosted"),
+            ("/Applications/Xcode_26.6.app", "/Applications/Xcode.app"),
+            ("github.event.repository.visibility == 'public'", "true"),
+        ):
+            with self.subTest(change=new):
+                self.assertIn(old, APPROVED_PERSONAL)
+                personal.write_text(APPROVED_PERSONAL.replace(old, new, 1), encoding="utf-8")
+                self.assertTrue(workflow_problems(self.directory))
+
     def test_any_artifact_or_cache_upload_is_rejected(self):
         for action in ("actions/upload-artifact@v4", "actions/cache@v4", "vendor/publish@v1"):
             for payload in ("*.ipa", ".work/out", "signed-app.zip", "source.tar.gz"):

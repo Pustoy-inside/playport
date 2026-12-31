@@ -77,17 +77,35 @@ extension GameImporter {
     /// `moving`: a folder's files are moved, not copied (one Playport unpacked beside the game).
     public func merge(_ plan: ImportPlan, into dir: URL, moving: Bool = false,
                       progress: (Progress) -> Void = { _ in }) throws -> [String] {
-        let fm = FileManager.default
-        var isDir: ObjCBool = false
-        guard fm.fileExists(atPath: dir.path, isDirectory: &isDir), isDir.boolValue else {
-            throw ImportError.refused("the game's folder is not there")
-        }
+        guard try itemKind(dir) == S_IFDIR else { throw ImportError.refused("the game's folder is not there") }
         if !moving { try checkSpace(toCopy: plan.totalBytes, in: dir) }
+        let undo = try ModUndo(in: dir)
+        do {
+            let paths = try apply(plan, into: dir, moving: moving, undo: undo, progress: progress)
+            undo.discard()
+            return paths
+        } catch {
+            try undo.rollback()
+            throw error
+        }
+    }
+
+    private func apply(_ plan: ImportPlan, into dir: URL, moving: Bool, undo: ModUndo,
+                       progress: (Progress) -> Void) throws -> [String] {
         var names = CaselessNames()
         var prefix: [String] = []
         let top: String?
         switch plan.source {
-        case let .folder(root): top = root.lastPathComponent
+        case let .folder(root):
+            guard try itemKind(root) == S_IFDIR else { throw ImportError.refused("invalid source folder") }
+            if moving {
+                var source = stat(), game = stat()
+                guard lstat(root.path, &source) == 0, lstat(dir.path, &game) == 0,
+                      source.st_dev != game.st_dev || source.st_ino != game.st_ino else {
+                    throw ImportError.refused("cannot move a game onto itself")
+                }
+            }
+            top = root.lastPathComponent
         case .zip: top = plan.strippedTop
         }
         // An unpacked installer's folder (moving) is the game's folder's own layout already.
@@ -98,10 +116,8 @@ extension GameImporter {
         var written: [String] = []
         var done: UInt64 = 0
         for (i, f) in plan.files.enumerated() {
-            let parts = prefix + f.path.split(separator: "/").map(String.init)
-            guard !parts.isEmpty, parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else {
-                throw ImportError.refused("\(f.path) is not a path inside the game's folder")
-            }
+            let parts = prefix + f.path.components(separatedBy: "/")
+            for part in parts { try WindowsName.check(part) }
             // The folders, each the game's own spelling where it has one.
             var at = dir, rel: [String] = []
             for part in parts.dropLast() {
@@ -111,10 +127,11 @@ extension GameImporter {
                     at = at.appendingPathComponent(e.name, isDirectory: true)
                 } else {
                     at = at.appendingPathComponent(part, isDirectory: true)
-                    try fm.createDirectory(at: at, withIntermediateDirectories: false)
+                    try undo.create(at)
                     names.added(at.deletingLastPathComponent(), part, isDirectory: true)
                     rel.append(part)
                 }
+                guard try itemKind(at) == S_IFDIR else { throw ImportError.refused("invalid game subfolder") }
             }
             let leaf = parts[parts.count - 1]
             var name = leaf
@@ -123,28 +140,28 @@ extension GameImporter {
                 name = e.name
             }
             let dst = at.appendingPathComponent(name)
-            if moving, case let .folder(root) = plan.source,
-               rename(root.appendingPathComponent(f.from).path, dst.path) == 0 {
-                names.added(at, name, isDirectory: false)
-                written.append((rel + [name]).joined(separator: "/"))
-                done += f.size
-                progress(Progress(bytesDone: done, bytesTotal: plan.totalBytes, filesDone: i + 1, filesTotal: plan.files.count))
-                continue
-            }
-            let part = at.appendingPathComponent(".\(name).part")
-            try? fm.removeItem(at: part)
+            let part = undo.folder.appendingPathComponent("incoming")
             switch plan.source {
             case let .folder(root):
-                try Self.copy(root.appendingPathComponent(f.from), part) { _ in }
+                guard f.from == f.path else {
+                    throw ImportError.refused("invalid source folder or path")
+                }
+                var src = root
+                for component in f.from.components(separatedBy: "/").dropLast() {
+                    src.appendPathComponent(component, isDirectory: true)
+                    guard try itemKind(src) == S_IFDIR else { throw ImportError.refused("invalid folder in \(f.from)") }
+                }
+                src.appendPathComponent(leaf)
+                guard try itemKind(src) == S_IFREG else { throw ImportError.refused("\(f.from) is not a file") }
+                if !moving || rename(src.path, part.path) != 0 { try Self.copy(src, part) { _ in } }
             case .zip:
                 guard let zip, let e = byPath[f.from] else { throw ImportError.refused("\(f.from) is no longer in the archive") }
                 try Self.write(part) { sink in try zip.extract(e) { buf in try sink(buf) } }
             }
             guard InstallFS.fileSize(part) == f.size else {
-                try? fm.removeItem(at: part)
                 throw ClientError.verificationFailed("\(f.path) copied as \(InstallFS.fileSize(part) ?? 0) bytes, not \(f.size)")
             }
-            guard rename(part.path, dst.path) == 0 else { throw ClientError.transport("rename \(f.path) errno \(errno)") }
+            try undo.install(part, at: dst, relative: (rel + [name]).joined(separator: "/"))
             names.added(at, name, isDirectory: false)
             written.append((rel + [name]).joined(separator: "/"))
             done += f.size
@@ -161,8 +178,9 @@ extension GameImporter {
         let setup: InnoSetup
         do { setup = try InnoSetup(installer) } catch let e as InnoSetupError { throw ImportError.refused(e.description) }
         try checkSpace(toCopy: setup.appFiles.bytes, in: dir)
-        let stage = dir.appendingPathComponent(".playport-unpack", isDirectory: true)
-        try? FileManager.default.removeItem(at: stage)
+        guard try itemKind(dir) == S_IFDIR else { throw ImportError.refused("invalid game folder") }
+        let stage = dir.appendingPathComponent(".playport-unpack-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: stage) }
         do {
             _ = try setup.extract(into: stage, progress: progress)
@@ -186,12 +204,19 @@ extension GameImporter {
             guard !e.isDirectory, replacing else { throw ImportError.refused("the game's folder has a \(e.name) of its own") }
             target = e.name
         }
-        let size = InstallFS.fileSize(src) ?? 0
+        guard try itemKind(dir) == S_IFDIR, try itemKind(src) == S_IFREG, let size = InstallFS.fileSize(src) else {
+            throw ImportError.refused("invalid program or game folder")
+        }
         try checkSpace(toCopy: size, in: dir)
-        let part = dir.appendingPathComponent(".\(target).part")
-        try? FileManager.default.removeItem(at: part)
+        let part = dir.appendingPathComponent(".playport-\(UUID().uuidString).part")
+        defer { _ = unlink(part.path) }
         try Self.copy(src, part) { _ in }
-        guard rename(part.path, dir.appendingPathComponent(target).path) == 0 else {
+        guard InstallFS.fileSize(part) == size else { throw ImportError.refused("incomplete program") }
+        let dest = dir.appendingPathComponent(target)
+        if let kind = try itemKind(dest), !replacing || kind != S_IFREG {
+            throw ImportError.refused("the game's folder has a \(target) of its own")
+        }
+        guard rename(part.path, dest.path) == 0 else {
             throw ClientError.transport("rename \(target) errno \(errno)")
         }
         return target
@@ -211,7 +236,7 @@ struct CaselessNames {
         let key = dir.standardizedFileURL.path
         if lists[key] == nil {
             var list: [String: Entry] = [:]
-            for n in (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [] {
+            for n in try FileManager.default.contentsOfDirectory(atPath: dir.path) {
                 var st = stat()
                 guard lstat(dir.appendingPathComponent(n).path, &st) == 0 else { continue }
                 let kind = st.st_mode & S_IFMT
@@ -225,5 +250,55 @@ struct CaselessNames {
 
     mutating func added(_ dir: URL, _ name: String, isDirectory: Bool) {
         lists[dir.standardizedFileURL.path, default: [:]][name.lowercased()] = Entry(name: name, isDirectory: isDirectory)
+    }
+}
+
+/// Keep the old inode until every rename succeeds. Volumes without hard links
+/// need a copy. Recovery files mirror the game layout for manual restoration.
+private final class ModUndo {
+    let folder: URL
+    private var files: [(dest: URL, old: URL?)] = []
+    private var directories: [URL] = []
+    private let fm = FileManager.default
+
+    init(in game: URL) throws {
+        folder = game.appendingPathComponent(".playport-undo-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+    }
+
+    func create(_ dir: URL) throws {
+        try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+        directories.append(dir)
+    }
+
+    func install(_ part: URL, at dest: URL, relative: String) throws {
+        var old: URL?
+        if let kind = try itemKind(dest) {
+            guard kind == S_IFREG else { throw ImportError.refused("\(relative) is not a regular file") }
+            let backup = folder.appendingPathComponent("originals").appendingPathComponent(relative)
+            try fm.createDirectory(at: backup.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if link(dest.path, backup.path) != 0 { try fm.copyItem(at: dest, to: backup) }
+            old = backup
+        }
+        guard rename(part.path, dest.path) == 0 else { throw ClientError.transport("rename \(relative) errno \(errno)") }
+        files.append((dest, old))
+    }
+
+    func discard() { try? fm.removeItem(at: folder) }
+
+    func rollback() throws {
+        var failed = false
+        for (dest, old) in files.reversed() {
+            if let old {
+                if rename(old.path, dest.path) != 0 { failed = true }
+            } else if unlink(dest.path) != 0 && errno != ENOENT { failed = true }
+        }
+        for dir in directories.reversed() {
+            if rmdir(dir.path) != 0 && errno != ENOENT { failed = true }
+        }
+        guard !failed else {
+            throw ImportError.refused("Rollback incomplete. Check the game's folder and recover originals from \(folder.lastPathComponent).")
+        }
+        discard()
     }
 }

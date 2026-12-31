@@ -89,7 +89,7 @@ final class GameMods: ObservableObject {
             return tell("Can't add \(url.lastPathComponent)", "Pick a folder, a .zip or an installer's .exe. Files unpacks "
                         + "other archives: tap one there, then pick the folder it makes.")
         }
-        copying.insert(id)
+        guard copying.insert(id).inserted else { return }
         defer { copying.remove(id) }
         let importer = self.importer
         let result = await Task.detached(priority: .userInitiated) { () -> Result<[String], Error> in
@@ -114,7 +114,7 @@ final class GameMods: ObservableObject {
     private func unpack(_ url: URL, into id: String) async {
         guard let found = folder(id) else { return }
         let (t, dir) = found
-        copying.insert(id)
+        guard copying.insert(id).inserted else { return }
         unpacking = (id, 0)
         defer { copying.remove(id); unpacking = nil }
         let importer = self.importer
@@ -175,7 +175,7 @@ final class GameMods: ObservableObject {
         guard let found = folder(id) else { return }
         let (t, dir) = found
         let replacing = record(id)?.programs.contains { $0.caseInsensitiveCompare(url.lastPathComponent) == .orderedSame } ?? false
-        copying.insert(id)
+        guard copying.insert(id).inserted else { return }
         let importer = self.importer
         let result = await Task.detached(priority: .userInitiated) { () -> Result<String, Error> in
             let access = url.startAccessingSecurityScopedResource()

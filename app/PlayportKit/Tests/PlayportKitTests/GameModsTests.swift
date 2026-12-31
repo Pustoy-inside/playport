@@ -98,3 +98,101 @@ final class GameModsTests: XCTestCase {
         XCTAssertEqual(store.load(), ["steam-292030": r])
     }
 }
+
+extension GameModsTests {
+    func testInterruptedMerge() throws {
+        for moving in [false, true] {
+            let source = root.appendingPathComponent("mod")
+            try write("A/New", "new", in: source)
+            try write("Data/Text.pak", "changed", in: source)
+            try write("Z", "last", in: source)
+            let plan = try GameImporter.plan(.folder(source))
+            XCTAssertThrowsError(try importer.merge(plan, into: game, moving: moving) { p in
+                if p.filesDone == 2 { try? FileManager.default.removeItem(at: source.appendingPathComponent("Z")) }
+            })
+            XCTAssertEqual(try read("Data/Text.pak"), "english")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: game.appendingPathComponent("A").path))
+        }
+    }
+}
+
+extension GameModsTests {
+    func testRollbackFailureKeepsOriginalAndContinues() throws {
+        let fm = FileManager.default
+        let source = root.appendingPathComponent("mod")
+        try write("Data/Text.pak", "changed", in: source)
+        try write("Game.exe", "changed", in: source)
+        try write("Z", "last", in: source)
+        let plan = try GameImporter.plan(.folder(source))
+        let blocked = game.appendingPathComponent("Game.exe")
+        XCTAssertThrowsError(try importer.merge(plan, into: game) { p in
+            if p.filesDone == 2 {
+                try? fm.removeItem(at: blocked)
+                try? fm.createDirectory(at: blocked, withIntermediateDirectories: false)
+                try? fm.removeItem(at: source.appendingPathComponent("Z"))
+            }
+        }) { error in
+            XCTAssertTrue(String(describing: error).contains("Rollback incomplete"))
+        }
+        let undo = try XCTUnwrap(fm.contentsOfDirectory(atPath: game.path).first { $0.hasPrefix(".playport-undo-") })
+        XCTAssertEqual(try read("\(undo)/originals/Game.exe"), "MZ game")
+        XCTAssertEqual(try read("Data/Text.pak"), "english")
+    }
+
+    func testUnsafePlanAndSymlinkAreRefused() throws {
+        let source = root.appendingPathComponent("mod")
+        try write("Game.exe", "changed", in: source)
+        var plan = try GameImporter.plan(.folder(source))
+        for bad in ["../escape", "/absolute", "a//b", "a\0b", "a\\..\\b"] {
+            plan.files[0].path = bad
+            XCTAssertThrowsError(try importer.merge(plan, into: game))
+        }
+        plan.files[0].path = "Game.exe"
+        plan.files[0].from = "../Games/Witcher/Game.exe"
+        XCTAssertThrowsError(try importer.merge(plan, into: game, moving: true))
+        XCTAssertEqual(try read("Game.exe"), "MZ game")
+        let link = game.appendingPathComponent("Game.exe")
+        try FileManager.default.removeItem(at: link)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: source.appendingPathComponent("Game.exe"))
+        XCTAssertThrowsError(try importer.merge(try GameImporter.plan(.folder(source)), into: game))
+        XCTAssertNoThrow(try FileManager.default.destinationOfSymbolicLink(atPath: link.path))
+    }
+
+    func testRetryAfterShortMovePreservesUnrelatedFiles() throws {
+        let source = root.appendingPathComponent("mod")
+        try write(".Game.exe.part", "mine", in: game)
+        try write("Game.exe", "changed", in: source)
+        try write("Z", "last", in: source)
+        let plan = try GameImporter.plan(.folder(source))
+        try write("Z", "x", in: source)
+        XCTAssertThrowsError(try importer.merge(plan, into: game, moving: true))
+        XCTAssertEqual(try read("Game.exe"), "MZ game")
+        try write("Game.exe", "changed", in: source)
+        try write("Z", "last", in: source)
+        for _ in 0..<2 {
+            XCTAssertEqual(try importer.merge(plan, into: game), ["Game.exe", "Z"])
+            XCTAssertEqual(try read("Game.exe"), "changed")
+            XCTAssertEqual(try read(".Game.exe.part"), "mine")
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: game.path).sorted(),
+                       [".Game.exe.part", "Data", "Game.exe", "Z"])
+    }
+}
+
+extension GameModsTests {
+    func testZipConflictAfterReplacementRollsBack() throws {
+        let zip = try XCTUnwrap(Bundle.module.url(forResource: "Fixtures/game", withExtension: "zip"))
+        let plan = try GameImporter.plan(.zip(zip))
+        try write("readme.txt/child", "keep", in: game)
+        XCTAssertThrowsError(try importer.merge(plan, into: game))
+        XCTAssertEqual(try read("Game.exe"), "MZ game")
+        XCTAssertEqual(try read("readme.txt/child"), "keep")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: game.appendingPathComponent("Data/big.bin").path))
+    }
+
+    func testMovingGameOntoItselfIsRefused() throws {
+        let plan = try GameImporter.plan(.folder(game))
+        XCTAssertThrowsError(try importer.merge(plan, into: game, moving: true))
+        XCTAssertEqual(try read("Game.exe"), "MZ game")
+    }
+}

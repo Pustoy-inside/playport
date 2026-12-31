@@ -245,10 +245,14 @@ class Release(unittest.TestCase):
             return release.release("0.1.0", repo=self.repo, build_dir=self.build, run=self.fake,
                                    which=lambda n: "/usr/bin/gh", **kw)
 
-    def test_version_must_be_semver_and_match_both_plists(self):
+    def test_version_must_be_semver_and_match_app_and_extensions(self):
         self.assertEqual(release.version_problems("0.1.0", self.repo), [])
         self.assertIn("not x.y.z", release.version_problems("v0.1", self.repo)[0])
-        self.assertEqual(len(release.version_problems("0.2.0", self.repo)), 2)
+        expected = ("app/Info.plist", "app/PlayportJIT-Info.plist", "app/PlayportWidgets-Info.plist")
+        self.assertCountEqual(release.PLISTS, expected)
+        self.assertCountEqual(release.version_problems("0.2.0", self.repo), [
+            f"{rel} CFBundleShortVersionString is '0.1.0', not '0.2.0'" for rel in expected
+        ])
 
     def test_each_plist_version_mismatch_is_reported(self):
         for rel in release.PLISTS:

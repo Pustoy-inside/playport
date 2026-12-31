@@ -71,7 +71,10 @@ package)
     # source too); their log goes to the release either way.
     if { ./pp source "$delivery/source" --build "$out" &&
          ./pp source "$delivery/source" --check &&
-         ./pp notices "$delivery/notices"; } > "$delivery/package.log" 2>&1; then
+         # Match stage_notices in build/pipeline. The build Cargo home can contain
+         # generated headers. Reverify the pristine registry, never fall back.
+         notice_home=${RUST_NOTICE_CARGO_HOME:-$PLAYPORT_BUILD/cache/rust-notice-cargo-$(. build/lib.sh && pin idevice)} &&
+         RUST_NOTICE_CARGO_HOME="$notice_home" ./pp notices "$delivery/notices"; } > "$delivery/package.log" 2>&1; then
         tar -C "$delivery" -cf "$delivery/Playport-source.tar" source
         tar -C "$delivery" -czf "$delivery/Playport-notices.tar.gz" notices
         gh release upload "$tag" "$delivery/Playport-source.tar" "$delivery/Playport-notices.tar.gz" \

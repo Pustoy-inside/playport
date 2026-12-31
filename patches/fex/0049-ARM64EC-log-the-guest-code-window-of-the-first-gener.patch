@@ -21,10 +21,10 @@ Offered-upstream: no; iOS crash diagnosis
  2 files changed, 73 insertions(+), 3 deletions(-)
 
 diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
-index bd4e8bb..5f7ebe2 100644
+index 3e70c44..cf3eff0 100644
 --- a/Source/Windows/ARM64EC/Module.cpp
 +++ b/Source/Windows/ARM64EC/Module.cpp
-@@ -686,6 +686,60 @@ static ARM64_NT_CONTEXT StoreStateToPackedECContext(FEXCore::Core::InternalThrea
+@@ -745,13 +745,68 @@ static ARM64_NT_CONTEXT StoreStateToPackedECContext(FEXCore::Core::InternalThrea
    return ECContext;
  }
  
@@ -82,11 +82,8 @@ index bd4e8bb..5f7ebe2 100644
 +}
 +#endif
 +
- static void RethrowGuestException(const EXCEPTION_RECORD& Rec, ARM64_NT_CONTEXT& Context) {
-   auto* Thread = GetCPUArea().ThreadState();
+ static void RaiseException(FEXCore::Core::InternalThreadState* Thread, const EXCEPTION_RECORD& Rec, ARM64_NT_CONTEXT& GuestContext) {
    auto& Fault = Thread->CurrentFrame->SynchronousFaultData;
-@@ -698,9 +752,10 @@ static void RethrowGuestException(const EXCEPTION_RECORD& Rec, ARM64_NT_CONTEXT&
-   LogMan::Msg::DFmt("pc: {:X} rip: {:X}", Context.Pc, GuestContext.Pc);
  
  #ifdef FEX_IOS_HOST
 -  // PLA-401: report only our generated-fault provenance, never guest bytes or
@@ -99,7 +96,7 @@ index bd4e8bb..5f7ebe2 100644
    if (Fault.FaultToTopAndGeneratedException) {
      static std::atomic<uint32_t> GeneratedFaultReports {0};
      if (GeneratedFaultReports.fetch_add(1, std::memory_order_relaxed) < 16) {
-@@ -728,6 +783,20 @@ static void RethrowGuestException(const EXCEPTION_RECORD& Rec, ARM64_NT_CONTEXT&
+@@ -779,6 +834,20 @@ static void RaiseException(FEXCore::Core::InternalThreadState* Thread, const EXC
      }
    }
  

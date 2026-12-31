@@ -43,7 +43,7 @@ diff --git a/FEXCore/Source/Interface/Core/Core.cpp b/FEXCore/Source/Interface/C
 index 08a7c75..40be2ca 100644
 --- a/FEXCore/Source/Interface/Core/Core.cpp
 +++ b/FEXCore/Source/Interface/Core/Core.cpp
-@@ -117,6 +117,18 @@ ContextImpl::ContextImpl(const FEXCore::HostFeatures& Features)
+@@ -115,6 +115,18 @@ ContextImpl::ContextImpl(const FEXCore::HostFeatures& Features)
      // When operating in 32-bit mode, the virtual memory we care about is only the lower 32-bits.
      Config.VirtualMemSize = 1ULL << 32;
    }
@@ -62,7 +62,7 @@ index 08a7c75..40be2ca 100644
  
    if (Config.BlockJITNaming() || Config.GlobalJITNaming() || Config.LibraryJITNaming()) {
      // Only initialize symbols file if enabled. Ensures we don't pollute /tmp with empty files.
-@@ -426,9 +438,12 @@ void ContextImpl::ExecuteThread(FEXCore::Core::InternalThreadState* Thread) {
+@@ -427,9 +439,12 @@ void ContextImpl::ExecuteThread(FEXCore::Core::InternalThreadState* Thread) {
  void ContextImpl::InitializeCompiler(FEXCore::Core::InternalThreadState* Thread) {
    Thread->OpDispatcher = fextl::make_unique<FEXCore::IR::OpDispatchBuilder>(this, Thread);
    Thread->OpDispatcher->SetMultiblock(Config.Multiblock);
@@ -75,7 +75,7 @@ index 08a7c75..40be2ca 100644
  
    Thread->CurrentFrame->State.L1Pointer = Thread->LookupCache->GetL1Pointer();
    Thread->CurrentFrame->State.L1Mask = Thread->LookupCache->GetScaledL1PointerMask();
-@@ -438,7 +453,9 @@ void ContextImpl::InitializeCompiler(FEXCore::Core::InternalThreadState* Thread)
+@@ -439,7 +454,9 @@ void ContextImpl::InitializeCompiler(FEXCore::Core::InternalThreadState* Thread)
    Dispatcher->InitThreadPointers(Thread);
  
    // Create CPU backend
@@ -85,7 +85,7 @@ index 08a7c75..40be2ca 100644
  
    // We finalize *after* the CPU backend is initialized, as the CPU backend will
    // provide necessary register information to the register allocation pass.
-@@ -446,9 +463,11 @@ void ContextImpl::InitializeCompiler(FEXCore::Core::InternalThreadState* Thread)
+@@ -447,9 +464,11 @@ void ContextImpl::InitializeCompiler(FEXCore::Core::InternalThreadState* Thread)
  }
  
  FEXCore::Core::InternalThreadState* ContextImpl::CreateThread(const FEXCore::Core::CPUState* NewThreadState) {
@@ -132,10 +132,10 @@ index 391d485..0051f08 100644
    constexpr static size_t MAX_L1_SIZE = MAX_L1_ENTRIES * sizeof(LookupCacheEntry);
  
 diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
-index 0998a90..fc1d284 100644
+index 760dded..b2a6d2f 100644
 --- a/Source/Windows/ARM64EC/Module.cpp
 +++ b/Source/Windows/ARM64EC/Module.cpp
-@@ -1129,6 +1129,27 @@ void BTCpu64NotifyReadFile(HANDLE Handle, void* Address, SIZE_T Size, BOOL After
+@@ -1217,6 +1217,27 @@ void BTCpu64NotifyReadFile(HANDLE Handle, void* Address, SIZE_T Size, BOOL After
    }
  }
  
@@ -163,7 +163,7 @@ index 0998a90..fc1d284 100644
  NTSTATUS ThreadInit() {
  #ifdef FEX_IOS_HOST
    /* iOS-Mythic diagnostic: log entry to thread-init so we can confirm Wine
-@@ -1148,7 +1169,13 @@ NTSTATUS ThreadInit() {
+@@ -1236,7 +1257,13 @@ NTSTATUS ThreadInit() {
    }
  #endif
    std::scoped_lock Lock(ThreadCreationMutex);
@@ -177,7 +177,7 @@ index 0998a90..fc1d284 100644
    const auto CPUArea = GetCPUArea();
  
    static constexpr size_t EmulatorStackSize = 0x40000;
-@@ -1156,8 +1183,14 @@ NTSTATUS ThreadInit() {
+@@ -1244,8 +1271,14 @@ NTSTATUS ThreadInit() {
      reinterpret_cast<uint64_t>(::VirtualAlloc(nullptr, EmulatorStackSize, MEM_COMMIT | MEM_RESERVE | MEM_TOP_DOWN, PAGE_READWRITE));
    CPUArea.EmulatorStackLimit() = EmulatorStack;
    CPUArea.EmulatorStackBase() = EmulatorStack + EmulatorStackSize;
@@ -192,7 +192,7 @@ index 0998a90..fc1d284 100644
  
    // Default segment setup.
    auto Frame = Thread->CurrentFrame;
-@@ -1211,6 +1244,9 @@ NTSTATUS ThreadInit() {
+@@ -1299,6 +1332,9 @@ NTSTATUS ThreadInit() {
  #endif
  
    FEX::Windows::CallRetStack::InitializeThread(Thread);
@@ -200,5 +200,5 @@ index 0998a90..fc1d284 100644
 +  IosTiLog("[FEX-iOS] TI:callret\n");
 +#endif
    Thread->CurrentFrame->Pointers.ExitFunctionEC = reinterpret_cast<uintptr_t>(&ExitFunctionEC);
+   Thread->CurrentFrame->Pointers.SynchronousExceptionHandler = reinterpret_cast<uintptr_t>(&Exception::SynchronousExceptionHandler);
    CPUArea.StateFrame() = Thread->CurrentFrame;
- 

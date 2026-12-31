@@ -34,7 +34,7 @@ Offered-upstream: no
  2 files changed, 139 insertions(+), 1 deletion(-)
 
 diff --git a/Source/Windows/ARM64EC/Module.S b/Source/Windows/ARM64EC/Module.S
-index 44531950d..6d961f07d 100644
+index 349e7eb..1afb171 100644
 --- a/Source/Windows/ARM64EC/Module.S
 +++ b/Source/Windows/ARM64EC/Module.S
 @@ -54,6 +54,31 @@ DispatchJump:
@@ -99,7 +99,7 @@ index 44531950d..6d961f07d 100644
    ldr x17, [x17, #0x1788] // TEB->ChpeV2CpuAreaInfo
  #else
 diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
-index c5518bdc3..dd5335fca 100644
+index e81b27d..1c52c60 100644
 --- a/Source/Windows/ARM64EC/Module.cpp
 +++ b/Source/Windows/ARM64EC/Module.cpp
 @@ -114,6 +114,20 @@ __attribute__((aligned(64))) uint64_t IosXpFex[4496] {};
@@ -123,7 +123,7 @@ index c5518bdc3..dd5335fca 100644
  #endif // FEX_IOS_HOST
  
  namespace Exception {
-@@ -741,6 +755,50 @@ static void LogGeneratedFaultWindow(uint64_t Rip) {
+@@ -800,6 +814,50 @@ static void LogGeneratedFaultWindow(uint64_t Rip) {
  }
  #endif
  
@@ -171,10 +171,10 @@ index c5518bdc3..dd5335fca 100644
 +  LogMan::Msg::EFmt("[ec-ring] end");
 +}
 +
- static void RethrowGuestException(const EXCEPTION_RECORD& Rec, ARM64_NT_CONTEXT& Context) {
-   auto* Thread = GetCPUArea().ThreadState();
+ static void RaiseException(FEXCore::Core::InternalThreadState* Thread, const EXCEPTION_RECORD& Rec, ARM64_NT_CONTEXT& GuestContext) {
    auto& Fault = Thread->CurrentFrame->SynchronousFaultData;
-@@ -792,9 +850,13 @@ static void RethrowGuestException(const EXCEPTION_RECORD& Rec, ARM64_NT_CONTEXT&
+ 
+@@ -843,9 +901,13 @@ static void RaiseException(FEXCore::Core::InternalThreadState* Thread, const EXC
    // on iOS: an unreadable page fails the read, it never faults here.
    if (Fault.FaultToTopAndGeneratedException) {
      static std::atomic<uint32_t> GeneratedFaultWindows {0};
@@ -189,7 +189,7 @@ index c5518bdc3..dd5335fca 100644
    }
  #endif
  
-@@ -1009,6 +1071,34 @@ static void ApplySMCChecksFor(std::string_view AppName) {
+@@ -1094,6 +1156,34 @@ static void ApplySMCChecksFor(std::string_view AppName) {
  }
  #endif
  
@@ -224,7 +224,7 @@ index c5518bdc3..dd5335fca 100644
  NTSTATUS ProcessInit() {
    /* iOS-Madeira: DualMap::WriteOffset (RX→RW alias distance) is set below,
     * after InitCRTProcess() populates the environment, and BEFORE InitCore().
-@@ -1064,6 +1154,7 @@ NTSTATUS ProcessInit() {
+@@ -1151,6 +1241,7 @@ NTSTATUS ProcessInit() {
    FEXCore::Config::Set(FEXCore::Config::CONFIG_APP_CONFIG_NAME, AppConfigName);
  #ifdef FEX_IOS_HOST
    ApplySMCChecksFor(AppConfigName);
@@ -232,6 +232,3 @@ index c5518bdc3..dd5335fca 100644
  #endif
  
  #if defined(FEX_IOS_HOST) && defined(MADEIRA_ARENA_SELFTEST)
--- 
-2.56.0
-

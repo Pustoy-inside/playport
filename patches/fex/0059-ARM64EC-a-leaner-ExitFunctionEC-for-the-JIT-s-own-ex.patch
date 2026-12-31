@@ -51,10 +51,10 @@ Offered-upstream: no; the stub's iOS lookups are the iOS port's
  3 files changed, 105 insertions(+)
 
 diff --git a/FEXCore/include/FEXCore/Core/CoreState.h b/FEXCore/include/FEXCore/Core/CoreState.h
-index 3e845ea..89f7c06 100644
+index 81baf4e..2152795 100644
 --- a/FEXCore/include/FEXCore/Core/CoreState.h
 +++ b/FEXCore/include/FEXCore/Core/CoreState.h
-@@ -494,6 +494,15 @@ struct CpuStateFrame {
+@@ -497,6 +497,15 @@ struct CpuStateFrame {
    // pointer does not change once the first ARM64EC image is mapped, before any thread enters the JIT.
    uint64_t IosEcCodeBitMap {};
  #endif
@@ -151,7 +151,7 @@ index 1afb171..3fb3ca8 100644
    // Expects the target code address in x9
  .global ExitFunctionEC
 diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
-index e573e88..815499a 100644
+index cb1873f..868196e 100644
 --- a/Source/Windows/ARM64EC/Module.cpp
 +++ b/Source/Windows/ARM64EC/Module.cpp
 @@ -111,6 +111,8 @@ uint64_t IosFfsBypassLog[4] {};
@@ -182,7 +182,7 @@ index e573e88..815499a 100644
  extern void* CheckCall;
  extern void* ExitFunctionSuspendPoint;
  extern void* ExitFunctionSuspendResumePoint;
-@@ -1372,6 +1379,15 @@ NTSTATUS ProcessInit() {
+@@ -1398,6 +1405,15 @@ NTSTATUS ProcessInit() {
      auto HostFeatures =
        FEX::Windows::CPUFeatures::FetchHostFeatures(IsWine, FEXCore::HostFeatures::HostTypeEnum::Arm64ec, FEX::Windows::UnixLib::GetPID());
      CTX = FEXCore::Context::Context::CreateNewContext(HostFeatures);
@@ -198,7 +198,7 @@ index e573e88..815499a 100644
    }
  
  #ifdef FEX_IOS_HOST
-@@ -2554,7 +2570,18 @@ NTSTATUS ThreadInit() {
+@@ -2580,7 +2596,18 @@ NTSTATUS ThreadInit() {
  #ifdef FEX_IOS_HOST
    IosTiLog("[FEX-iOS] TI:callret\n");
  #endif
@@ -214,6 +214,6 @@ index e573e88..815499a 100644
 +#else
    Thread->CurrentFrame->Pointers.ExitFunctionEC = reinterpret_cast<uintptr_t>(&ExitFunctionEC);
 +#endif
+   Thread->CurrentFrame->Pointers.SynchronousExceptionHandler = reinterpret_cast<uintptr_t>(&Exception::SynchronousExceptionHandler);
    CPUArea.StateFrame() = Thread->CurrentFrame;
  
-   uint64_t EnterEC = Thread->CurrentFrame->Pointers.DispatcherLoopTopEnterEC;

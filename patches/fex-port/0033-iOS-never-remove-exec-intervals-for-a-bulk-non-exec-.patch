@@ -107,7 +107,7 @@ index 4b5b6a2..b625d96 100644
     *
     * Initial diagnostic showed callret_sp going 0x10..0x70 BELOW
 diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
-index 3ebca48..ab8a4fa 100644
+index a14f33c..1e84774 100644
 --- a/Source/Windows/ARM64EC/Module.cpp
 +++ b/Source/Windows/ARM64EC/Module.cpp
 @@ -406,6 +406,33 @@ void HandleImageMap(uint64_t Address, bool MainImage = false) {
@@ -144,7 +144,7 @@ index 3ebca48..ab8a4fa 100644
  void HandleImageUnmap(uint64_t Address, uint64_t Size) {
    ImageTracker->HandleImageUnmap(Address, Size);
  }
-@@ -710,6 +737,14 @@ public:
+@@ -736,6 +763,14 @@ public:
          }
        }
      }
@@ -159,7 +159,7 @@ index 3ebca48..ab8a4fa 100644
  #endif
      return Result;
    }
-@@ -855,6 +890,12 @@ NTSTATUS ProcessInit() {
+@@ -881,6 +916,12 @@ NTSTATUS ProcessInit() {
  
    HandleImageMap(NtDllBase);
  
@@ -172,7 +172,7 @@ index 3ebca48..ab8a4fa 100644
    CPUFeatures.emplace(*CTX);
  
    X64ReturnInstr = ::VirtualAlloc(nullptr, FEXCore::Utils::FEX_PAGE_SIZE, MEM_COMMIT | MEM_TOP_DOWN, PAGE_EXECUTE_READWRITE);
-@@ -862,6 +903,22 @@ NTSTATUS ProcessInit() {
+@@ -888,6 +929,22 @@ NTSTATUS ProcessInit() {
                                                            PAGE_EXECUTE_READ);
    *reinterpret_cast<uint8_t*>(X64ReturnInstr) = 0xc3;
  
@@ -195,7 +195,7 @@ index 3ebca48..ab8a4fa 100644
    const uintptr_t KiUserExceptionDispatcherFFS = reinterpret_cast<uintptr_t>(GetProcAddress(NtDll, "KiUserExceptionDispatcher"));
    Exception::KiUserExceptionDispatcher = NtDllRedirectionLUT[KiUserExceptionDispatcherFFS - NtDllBase] + NtDllBase;
  
-@@ -1082,7 +1139,26 @@ void NotifyMemoryProtect(void* Address, SIZE_T Size, ULONG NewProt, BOOL After,
+@@ -1108,7 +1165,26 @@ void NotifyMemoryProtect(void* Address, SIZE_T Size, ULONG NewProt, BOOL After,
  }
  
  NTSTATUS NotifyMapViewOfSection(void* Unk1, void* Address, void* Unk2, SIZE_T Size, ULONG AllocType, ULONG Prot) {

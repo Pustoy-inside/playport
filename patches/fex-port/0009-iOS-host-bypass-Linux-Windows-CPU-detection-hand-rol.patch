@@ -28,7 +28,7 @@ Offered-upstream: no
  2 files changed, 32 insertions(+)
 
 diff --git a/Source/Common/HostFeatures.cpp b/Source/Common/HostFeatures.cpp
-index 858d76d..29bdf2f 100644
+index 4297250..b0b8575 100644
 --- a/Source/Common/HostFeatures.cpp
 +++ b/Source/Common/HostFeatures.cpp
 @@ -20,6 +20,14 @@
@@ -55,7 +55,7 @@ index 858d76d..29bdf2f 100644
  
  #if defined(ARCHITECTURE_arm64) && !defined(VIXL_SIMULATOR)
 diff --git a/Source/Windows/Common/CPUFeatures.cpp b/Source/Windows/Common/CPUFeatures.cpp
-index c033db8..8ae5fd2 100644
+index 4da5c08..8855c34 100644
 --- a/Source/Windows/Common/CPUFeatures.cpp
 +++ b/Source/Windows/Common/CPUFeatures.cpp
 @@ -57,6 +57,28 @@ public:
@@ -87,9 +87,9 @@ index c033db8..8ae5fd2 100644
    HKEY Key = OpenProcessorKey(0);
    if (!Key) {
      ERROR_AND_DIE_FMT("Couldn't detect CPU features");
-@@ -91,6 +113,7 @@ FEXCore::HostFeatures CPUFeatures::FetchHostFeatures(bool IsWine, FEXCore::HostF
-     HostFeatures.SupportsAVX = false;
+@@ -95,6 +117,7 @@ FEXCore::HostFeatures CPUFeatures::FetchHostFeatures(bool IsWine, FEXCore::HostF
    }
+ 
    return HostFeatures;
 +#endif
  }

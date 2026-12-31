@@ -18,7 +18,7 @@ Offered-upstream: no; iOS crash diagnosis
  5 files changed, 23 insertions(+), 1 deletion(-)
 
 diff --git a/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp b/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp
-index 8f91dcd..8e77f39 100644
+index eb464c1..72bca11 100644
 --- a/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp
 +++ b/FEXCore/Source/Interface/Core/JIT/MiscOps.cpp
 @@ -73,6 +73,7 @@ DEF_OP(Break) {
@@ -30,10 +30,10 @@ index 8f91dcd..8e77f39 100644
  
    uint64_t Constant {};
 diff --git a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-index 142c90c..dbd902b 100644
+index d70317b..fe4cf28 100644
 --- a/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
 +++ b/FEXCore/Source/Interface/Core/OpcodeDispatcher.cpp
-@@ -4909,6 +4909,7 @@ void OpDispatchBuilder::LSLOp(OpcodeArgs) {
+@@ -4979,6 +4979,7 @@ void OpDispatchBuilder::LSLOp(OpcodeArgs) {
  
  void OpDispatchBuilder::INTOp(OpcodeArgs) {
    IR::BreakDefinition Reason;
@@ -41,7 +41,7 @@ index 142c90c..dbd902b 100644
    bool SetRIPToNext = false;
  
    switch (Op->OP) {
-@@ -5277,6 +5278,7 @@ void OpDispatchBuilder::PermissionRestrictedOp(OpcodeArgs) {
+@@ -5355,6 +5356,7 @@ void OpDispatchBuilder::PermissionRestrictedOp(OpcodeArgs) {
                  .Signal = SIGSEGV,
                  .TrapNumber = X86State::X86_TRAPNO_GP,
                  .si_code = 0x80,
@@ -50,7 +50,7 @@ index 142c90c..dbd902b 100644
  }
  
 diff --git a/FEXCore/Source/Interface/IR/IR.json b/FEXCore/Source/Interface/IR/IR.json
-index 830252c..31c9248 100644
+index 7d38fa6..ef38638 100644
 --- a/FEXCore/Source/Interface/IR/IR.json
 +++ b/FEXCore/Source/Interface/IR/IR.json
 @@ -124,6 +124,7 @@
@@ -62,10 +62,10 @@ index 830252c..31c9248 100644
    ],
    "IRTypes" : {
 diff --git a/FEXCore/include/FEXCore/Core/CoreState.h b/FEXCore/include/FEXCore/Core/CoreState.h
-index f4b3a4b..c0e5e78 100644
+index ab8b900..c583042 100644
 --- a/FEXCore/include/FEXCore/Core/CoreState.h
 +++ b/FEXCore/include/FEXCore/Core/CoreState.h
-@@ -431,7 +431,8 @@ struct CpuStateFrame {
+@@ -434,7 +434,8 @@ struct CpuStateFrame {
      uint8_t TrapNo;
      uint8_t si_code;
      uint16_t err_code;
@@ -75,7 +75,7 @@ index f4b3a4b..c0e5e78 100644
    } SynchronousFaultData;
  
    InternalThreadState* Thread;
-@@ -496,5 +497,7 @@ static_assert(offsetof(CpuStateFrame, Pointers) + sizeof(CpuStateFrame::Pointers
+@@ -499,5 +500,7 @@ static_assert(offsetof(CpuStateFrame, Pointers) + sizeof(CpuStateFrame::Pointers
  static_assert(std::is_standard_layout<CpuStateFrame>::value, "This needs to be standard layout");
  static_assert(sizeof(CpuStateFrame::SynchronousFaultData) == 8, "This needs to be 8 bytes");
  static_assert(alignof(CpuStateFrame::SynchronousFaultDataStruct) == 8, "This needs to be 8 bytes");
@@ -84,12 +84,12 @@ index f4b3a4b..c0e5e78 100644
  static_assert(offsetof(CpuStateFrame, SynchronousFaultData) % 8 == 0, "This needs to be aligned");
  } // namespace FEXCore::Core
 diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
-index 0b1f2d0..bd4e8bb 100644
+index 6058e3f..3e70c44 100644
 --- a/Source/Windows/ARM64EC/Module.cpp
 +++ b/Source/Windows/ARM64EC/Module.cpp
-@@ -697,6 +697,21 @@ static void RethrowGuestException(const EXCEPTION_RECORD& Rec, ARM64_NT_CONTEXT&
-   ARM64_NT_CONTEXT GuestContext = StoreStateToPackedECContext(Thread, Context.Fpcr, Context.Fpsr);
-   LogMan::Msg::DFmt("pc: {:X} rip: {:X}", Context.Pc, GuestContext.Pc);
+@@ -748,6 +748,21 @@ static ARM64_NT_CONTEXT StoreStateToPackedECContext(FEXCore::Core::InternalThrea
+ static void RaiseException(FEXCore::Core::InternalThreadState* Thread, const EXCEPTION_RECORD& Rec, ARM64_NT_CONTEXT& GuestContext) {
+   auto& Fault = Thread->CurrentFrame->SynchronousFaultData;
  
 +#ifdef FEX_IOS_HOST
 +  // PLA-401: report only our generated-fault provenance, never guest bytes or

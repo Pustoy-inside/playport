@@ -35,10 +35,10 @@ Offered-upstream: no
  1 file changed, 20 insertions(+)
 
 diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
-index 6ceea75..5288034 100644
+index 230363e..bbabbd0 100644
 --- a/Source/Windows/ARM64EC/Module.cpp
 +++ b/Source/Windows/ARM64EC/Module.cpp
-@@ -1007,6 +1007,22 @@ NTSTATUS ThreadInit() {
+@@ -1095,6 +1095,22 @@ NTSTATUS ThreadInit() {
    Frame->State.cs_idx = FEXCore::Core::CPUState::DEFAULT_USER_CS << 3;
    Frame->State.cs_cached = FEXCore::Core::CPUState::CalculateGDTBase(GDT);
  
@@ -60,8 +60,8 @@ index 6ceea75..5288034 100644
 +
    FEX::Windows::CallRetStack::InitializeThread(Thread);
    Thread->CurrentFrame->Pointers.ExitFunctionEC = reinterpret_cast<uintptr_t>(&ExitFunctionEC);
-   CPUArea.StateFrame() = Thread->CurrentFrame;
-@@ -1172,6 +1188,10 @@ NTSTATUS ThreadInit() {
+   Thread->CurrentFrame->Pointers.SynchronousExceptionHandler = reinterpret_cast<uintptr_t>(&Exception::SynchronousExceptionHandler);
+@@ -1261,6 +1277,10 @@ NTSTATUS ThreadInit() {
        for (int k = 0; p2[k]; ++k) buf[i++] = p2[k];
        unsigned long long enter_ec = (unsigned long long)CPUArea.DispatcherLoopTopEnterEC();
        for (int j = 60; j >= 0; j -= 4) buf[i++] = hexd[(enter_ec >> j) & 0xf];

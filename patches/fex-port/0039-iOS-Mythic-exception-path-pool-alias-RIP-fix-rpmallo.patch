@@ -31,12 +31,12 @@ Offered-upstream: no
  1 file changed, 17 insertions(+), 1 deletion(-)
 
 diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
-index 3cd9c22..0e127a5 100644
+index f3303f0..388ea75 100644
 --- a/Source/Windows/ARM64EC/Module.cpp
 +++ b/Source/Windows/ARM64EC/Module.cpp
-@@ -628,6 +628,22 @@ static void RethrowGuestException(const EXCEPTION_RECORD& Rec, ARM64_NT_CONTEXT&
-   ARM64_NT_CONTEXT GuestContext = StoreStateToPackedECContext(Thread, Context.Fpcr, Context.Fpsr);
-   LogMan::Msg::DFmt("pc: {:X} rip: {:X}", Context.Pc, GuestContext.Pc);
+@@ -679,6 +679,22 @@ static ARM64_NT_CONTEXT StoreStateToPackedECContext(FEXCore::Core::InternalThrea
+ static void RaiseException(FEXCore::Core::InternalThreadState* Thread, const EXCEPTION_RECORD& Rec, ARM64_NT_CONTEXT& GuestContext) {
+   auto& Fault = Thread->CurrentFrame->SynchronousFaultData;
  
 +  // ml341: same gap as #52 but on the exception path — the reconstructed rip can be a
 +  // module POOL-COPY alias (block metadata predating the CompileBlock redirect, or a
@@ -57,7 +57,7 @@ index 3cd9c22..0e127a5 100644
    // X64 Windows always clears TF, DF and AF when handling an exception, restoring after.
    // Current ARM64EC windows can only restore NZCV+SS when returning from an exception and other flags are left untouched from the handler context.
    // TODO: Can extend wine to support this by mapping the remaining EFlags into reserved cpsr members.
-@@ -817,7 +833,7 @@ NTSTATUS ProcessInit() {
+@@ -904,7 +920,7 @@ NTSTATUS ProcessInit() {
     * compile time, so changing only another .cpp leaves the stamp stale and the ambiguity
     * half-returns. The MYTHIC_REV tag below fixes that: bump it for every deploy, which
     * necessarily edits this file and so refreshes the timestamp too. Self-enforcing. */

@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: The Playport authors <dev@playport.dev>
+Date: Thu, 31 Dec 2026 15:55:54 +0300
+Subject: [PATCH] ARM64EC: preserve iOS fault delivery and frame offsets
+
+Pass the native context explicitly after the upstream exception split.
+Keep the iOS frame tail at its existing ABI offsets after inline DIV.
+
+Class: ios-port
+Evidence: 07abec317 and 9f7913edb, ThreadInit offset assertions in Source/Windows/ARM64EC/Module.cpp
+Offered-upstream: no
+---
+ FEXCore/include/FEXCore/Core/CoreState.h |  5 +++++
+ Source/Windows/ARM64EC/Module.cpp        | 12 ++++++++----
+ 2 files changed, 13 insertions(+), 4 deletions(-)
+
+diff --git a/FEXCore/include/FEXCore/Core/CoreState.h b/FEXCore/include/FEXCore/Core/CoreState.h
+index e90c92f41..cbc84b078 100644
+--- a/FEXCore/include/FEXCore/Core/CoreState.h
++++ b/FEXCore/include/FEXCore/Core/CoreState.h
+@@ -447,6 +447,11 @@ struct CpuStateFrame {
+ 
+   // Pointers that the JIT needs to load to remove relocations
+   JITPointers Pointers;
++#ifdef FEX_IOS_HOST
++  // Four division pointers removed, two fault pointers added. Preserve the
++  // following offsets shared with Module.S and Wine's server_ios.c.
++  uint64_t IosFrameReserved[2] {};
++#endif
+ 
+   /* iOS-Madeira ml299 (task #52): witness slot for the EnterEC State.rip store.
+    *
+diff --git a/Source/Windows/ARM64EC/Module.cpp b/Source/Windows/ARM64EC/Module.cpp
+index 3765f41d5..639a76ff8 100644
+--- a/Source/Windows/ARM64EC/Module.cpp
++++ b/Source/Windows/ARM64EC/Module.cpp
+@@ -956,7 +956,8 @@ static void LogEcCallRing() {
+   LogMan::Msg::EFmt("[ec-ring] end");
+ }
+ 
+-static void RaiseException(FEXCore::Core::InternalThreadState* Thread, const EXCEPTION_RECORD& Rec, ARM64_NT_CONTEXT& GuestContext) {
++static void RaiseException(FEXCore::Core::InternalThreadState* Thread, const EXCEPTION_RECORD& Rec, ARM64_NT_CONTEXT& GuestContext,
++                           ARM64_NT_CONTEXT* HostContext) {
+   auto& Fault = Thread->CurrentFrame->SynchronousFaultData;
+ 
+ #ifdef FEX_IOS_HOST
+@@ -1043,7 +1044,10 @@ static void RaiseException(FEXCore::Core::InternalThreadState* Thread, const EXC
+    * path. Only a non-continuable raise (d704bd3ce, __fastfail's
+    * STATUS_STACK_BUFFER_OVERRUN) goes through the syscall, so the guest cannot
+    * continue past it. */
+-  if (FirstChance) {
++  // Only the native fault path has a host context to redirect. The synchronous
++  // handler cannot return and must use NtRaiseExceptionNative.
++  if (FirstChance && HostContext) {
++    auto& Context = *HostContext;
+     const auto& Config = SignalDelegator->GetConfig();
+     uint64_t GuestSp = Context.X[Config.SRAGPRMapping[static_cast<size_t>(FEXCore::X86State::REG_RSP)]];
+     auto* Args = reinterpret_cast<KiUserExceptionDispatcherStackLayout*>(FEXCore::AlignDown(GuestSp, 64)) - 1;
+@@ -1069,7 +1073,7 @@ static void RethrowGuestException(FEXCore::Core::InternalThreadState* Thread, co
+     LogMan::Msg::DFmt("pc: {:X} rip: {:X}", HostContext.Pc, GuestContext.Pc);
+   }
+ 
+-  RaiseException(Thread, Rec, GuestContext);
++  RaiseException(Thread, Rec, GuestContext, &HostContext);
+ }
+ 
+ [[noreturn]]
+@@ -1091,7 +1095,7 @@ static void SynchronousExceptionHandler(FEXCore::Context::Context* CTX, FEXCore:
+   default: ERROR_AND_DIE_FMT("Unknown fault signal"); break;
+   }
+ 
+-  RaiseException(Thread, Record, Context);
++  RaiseException(Thread, Record, Context, nullptr);
+   ERROR_AND_DIE_FMT("This should always noreturn");
+ }
+ 

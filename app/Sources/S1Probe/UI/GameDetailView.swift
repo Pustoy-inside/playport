@@ -1757,6 +1757,8 @@ enum ProblemReport {
         do {
             try fm.createDirectory(at: folder, withIntermediateDirectories: true)
             for u in urls { try fm.copyItem(at: u, to: folder.appendingPathComponent(u.lastPathComponent)) }
+            // Optional attachment: never prevent sharing the original logs.
+            try? GamePerformance.shared.attach(id: id, to: folder)
         } catch {
             LibraryModel.log("report a problem: could not gather the logs: \(error)")
             return nil

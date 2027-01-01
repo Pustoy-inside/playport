@@ -40,6 +40,7 @@
 // launch from its start to the game's first frame, in both variants.
 
 import Foundation
+import QuartzCore
 import os
 import HostIOKit
 import PlayportKit
@@ -613,6 +614,14 @@ enum LaunchCoordinator {
         }
         if let use = PoolLog.read() { log("at the game's start: " + use.line) }
         step(.startingGame)
+        // Prerequisites can draw too. Arm only at launch of the actual game.
+        let performance = GamePerformance.shared
+        performance.begin(at: CACurrentMediaTime(), thermal: ThermalLog.name(ProcessInfo.processInfo.thermalState),
+                          videoMB: plan?.videoMB)
+        defer {
+            performance.checkpoint(at: CACurrentMediaTime(), thermal: ThermalLog.name(ProcessInfo.processInfo.thermalState),
+                                   finished: true)
+        }
         let rc = runtime.launch(exe: r.exe, args: args, environment: environment)
         log("wine_host_session_launch -> \(rc)")
         mark("game started")
@@ -646,6 +655,7 @@ enum LaunchCoordinator {
             }
             if Date().timeIntervalSince(sampled) >= 1.9 {
                 sampled = Date()
+                performance.checkpoint(at: CACurrentMediaTime(), thermal: ThermalLog.name(ProcessInfo.processInfo.thermalState))
                 pool.sample()
             }
             if let t = pool.exhaustedAt, Date().timeIntervalSince(t) >= pool.grace {

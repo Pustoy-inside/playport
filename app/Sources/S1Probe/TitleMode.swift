@@ -122,7 +122,15 @@ final class TitleLaunch: ObservableObject {
                                                 gamePoolMB: jitPoolMB, endLauncher: endLauncher, exhaustionGrace: exhaustionGrace,
                                                 restartAfterPrerequisites: restartAfterPrerequisites,
                                                 quitting: { DispatchQueue.main.sync { MainActor.assumeIsolated { TitleLaunch.shared.quitting } } })
+        let display = TitleScreen.reportDisplay
         Thread.detachNewThread {
+            let record = Manifest.runtime.flatMap { try? Data(contentsOf: $0.appendingPathComponent("artifacts.tsv")) }
+            GamePerformance.shared.prepare(id: titleID, metadata: [
+                "backend": graphics.rawValue, "khronosLoader": String(khronosVulkanLoader),
+                "guestDisplay": display, "requestedScaler": upscaler.rawValue, "sharpness": String(sharpness),
+                "frameLimitFPS": String(frameLimit), "build": Manifest.build,
+                "version": Bundle.main.object(forInfoDictionaryKey: "PlayportBuildName") as? String ?? "unknown"
+            ].merging(GamePerformance.components(record)) { current, _ in current })
             let outcome = LaunchCoordinator.run(request) { step in
                 DispatchQueue.main.async { MainActor.assumeIsolated { TitleLaunch.shared.advance(step) } }
             }

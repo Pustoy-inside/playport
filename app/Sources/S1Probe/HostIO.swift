@@ -257,6 +257,7 @@ final class HostIO {
 
     private func handle(_ event: LifecycleEvent) {
         let actions = lifecycle.handle(event)
+        GamePerformance.shared.transition(active: lifecycle.active && !lifecycle.background, at: CACurrentMediaTime())
         if event == .resignActive { motion.reset() }
         defer { GyroSensors.shared.appState(active: lifecycle.active && !lifecycle.background) }
         defer { if event == .resignActive { OnScreenControls.shared.releaseAll() } }
@@ -882,6 +883,7 @@ final class PacedMetalLayer: CAMetalLayer {
         if drawable != nil { Self.countDrawable() }
         #endif
         drawable?.addPresentedHandler { d in
+            GamePerformance.shared.present(d.presentedTime)
             if d.presentedTime > 0 {
                 Self.presents.withLock { $0.presented(at: d.presentedTime) }
                 if let then = Self.firstPresent.withLockUnchecked({ h in defer { h = nil }; return h }) { then() }

@@ -21,6 +21,8 @@ import UIKit
 import Upscale
 
 enum TitleScreen {
+    @MainActor private(set) static var reportDisplay = "unknown"
+
     /// What configure() chose, for the title's log.
     nonisolated(unsafe) private(set) static var summary = "not configured"
 
@@ -41,8 +43,10 @@ enum TitleScreen {
         if let (w, h) = Display.guestSize(panelLong: Int(px.width), panelShort: Int(px.height), spec: title) {
             setenv("MADEIRA_SCREEN_W", String(w), 1)
             setenv("MADEIRA_SCREEN_H", String(h), 1)
+            reportDisplay = "\(w)x\(h)"
             screen = "\(w)x\(h)" + (title.map { " (the title's screen \($0))" } ?? "")
         } else {
+            reportDisplay = "1024x768 fallback"
             screen = "\(title ?? "") not understood; the runtime's 1024x768"
         }
         madeira_set_vsync_locked(0)
@@ -58,7 +62,8 @@ enum TitleScreen {
         var note = [CChar](repeating: 0, count: 256)
         let stops = upscaler == .fsr1 ? LaunchSettings.rcasStops(sharpness) ?? -1 : -1
         let mode = pp_upscale_configure(upscaler.mode, stops, &note, note.count)
-        _ = mode
+        let effective = [0: "off", 1: "metalfx", 2: "fsr1"][Int(mode)] ?? "unknown"
+        reportDisplay += " scaler=\(effective)"
         let scaled = String(decoding: note.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
         GameSurfaceView.onScreen?.setNeedsLayout()
         summary = "screen \(screen) (panel \(Int(px.width))x\(Int(px.height)) px), landscape, swap chain aspect-fitted, "

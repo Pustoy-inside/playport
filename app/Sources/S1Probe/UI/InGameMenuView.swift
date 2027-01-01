@@ -39,6 +39,7 @@ import CoreImage
 import HostIOKit
 import Metal
 import Photos
+import QuartzCore
 import PlayportKit
 import SwiftUI
 import UIKit
@@ -78,6 +79,7 @@ final class InGameMenu: ObservableObject {
             return false
         }
         isOpen = true
+        GamePerformance.shared.transition(menu: true, at: CACurrentMediaTime())
         GameTextBar.shared.close()
         menu = QuickMenu()
         overlay = PerformanceOverlay.enabled
@@ -277,6 +279,7 @@ final class InGameMenu: ObservableObject {
         paused = false
         HostIO.sessionControl(Int(PP_CONTROL_RESUME), "resume")
         HostIO.shared.releaseGuest()
+        GamePerformance.shared.transition(menu: false, at: CACurrentMediaTime())
         Self.log("closed; back to \(TitleLaunch.shared.title)")
     }
 

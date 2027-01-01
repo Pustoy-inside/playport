@@ -101,7 +101,9 @@ final class GamePerformance: @unchecked Sendable {
     }
 
     func prepare(id: String?, metadata: [String: String]) {
-        writer.sync { reset(id: id, metadata: metadata) }
+        // The nonescaping sync overload embeds an absolute Swift source path
+        // in the escape check at -Onone, even with -file-prefix-map.
+        writer.sync(execute: DispatchWorkItem { self.reset(id: id, metadata: metadata) })
     }
 
     private func reset(id: String?, metadata: [String: String]) {
@@ -217,7 +219,9 @@ final class GamePerformance: @unchecked Sendable {
     }
 
     func checkpoint(at time: Double, thermal: String, finished: Bool = false) {
-        writer.sync { flush(at: time, thermal: thermal, finished: finished, force: false) }
+        writer.sync(execute: DispatchWorkItem {
+            self.flush(at: time, thermal: thermal, finished: finished, force: false)
+        })
     }
 
     private func flush(at time: Double, thermal: String?, finished: Bool, force: Bool) {

@@ -31,5 +31,5 @@ result = result.stdout
 with zipfile.ZipFile(next(line[4:] for line in result.splitlines() if line.startswith("ZIP "))) as z:
     files = {Path(n).name: z.read(n) for n in z.namelist() if not n.endswith("/")}
     assert files["playport.log"] == b"fixture"
-    assert json.loads(files["performance.json"])["overall"]["intervals"] == 601
+    assert json.loads(files["performance.json"])["overall"]["intervals"] == 602
 print("PASS ProblemReport.archive JSON and original log")

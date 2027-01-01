@@ -878,12 +878,13 @@ final class PacedMetalLayer: CAMetalLayer {
         if wait > 0 { Thread.sleep(forTimeInterval: wait) }
         // With an upscaler (Settings › Upscaler; app/Sources/Upscale) the game draws into a
         // texture of its own size, which the upscaler presents scaled up on its own layer.
+        let generation = GamePerformance.shared.drawableGeneration
         let drawable = pp_upscale_active() ? pp_upscale_next_drawable(self) : super.nextDrawable()
         #if !PLAYPORT_RELEASE
         if drawable != nil { Self.countDrawable() }
         #endif
         drawable?.addPresentedHandler { d in
-            GamePerformance.shared.present(d.presentedTime)
+            GamePerformance.shared.present(d.presentedTime, token: generation)
             if d.presentedTime > 0 {
                 Self.presents.withLock { $0.presented(at: d.presentedTime) }
                 if let then = Self.firstPresent.withLockUnchecked({ h in defer { h = nil }; return h }) { then() }

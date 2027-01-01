@@ -9,12 +9,14 @@ struct FrameSample {
     private(set) var seconds = 0.0
     private(set) var intervals = 0
     private var slow50 = 0, slow100 = 0
+    private var longSeconds = 0.0
     private var worst = 0.0
 
     mutating func add(_ dt: Double) {
         let ms = dt * 1000
-        // Approximate percentiles and 1% low: 0.1 ms through 100 ms, then whole milliseconds through the gap cutoff.
-        let key = ms < 100 ? Int((ms * 10).rounded()) : Int(ms.rounded()) * 10
+        // Approximate percentiles and 1% low: 0.1 ms through 100 ms, then whole milliseconds, with one overflow bin.
+        if dt >= 5 { longSeconds += dt }
+        let key = dt >= 5 ? 50001 : ms < 100 ? Int((ms * 10).rounded()) : Int(ms.rounded()) * 10
         bins[key, default: 0] += 1
         intervals += 1
         seconds += dt
@@ -31,7 +33,10 @@ struct FrameSample {
             var n = Int(ceil(Double(intervals) * fraction))
             for k in keys {
                 n -= bins[k]!
-                if n <= 0 { return Double(k) / 10 }
+                if n <= 0 {
+                    if k == 50001 { return bins[k] == 1 ? worst : nil }
+                    return Double(k) / 10
+                }
             }
             return nil
         }
@@ -41,11 +46,16 @@ struct FrameSample {
         var sum = 0.0
         for k in keys.reversed() where left > 0 {
             let take = min(left, bins[k]!)
-            sum += Double(take * k) / 10
+            if k == 50001 {
+                sum += take == bins[k] ? longSeconds * 1000 : take == 1 ? worst : .infinity
+            } else {
+                sum += Double(take * k) / 10
+            }
             left -= take
         }
-        let low = intervals >= 100 && sum > 0 ? Double(count) * 1000 / sum : nil
-        return ["intervals": intervals, "measuredSeconds": seconds, "meanFPS": fps as Any,
+        let low = intervals >= 100 && sum.isFinite && sum > 0 ? Double(count) * 1000 / sum : nil
+        return ["atLeast5s": bins[50001, default: 0], "longFreezeSeconds": longSeconds,
+                "intervals": intervals, "measuredSeconds": seconds, "meanFPS": fps as Any,
                 "onePercentLowFPS": low as Any, "medianMs": rank(0.5) as Any,
                 "p95Ms": rank(0.95) as Any, "p99Ms": rank(0.99) as Any,
                 "maxMs": intervals > 0 ? worst as Any : NSNull(),
@@ -53,11 +63,16 @@ struct FrameSample {
     }
 }
 
-/// One process runs one game. Only the launch worker prepares, checkpoints and finishes.
+/// A pre-pool refusal can retry. Only the launch worker prepares, checkpoints and finishes.
+/// The serial writer also saves closed segments asynchronously on menu entry.
 /// Metal callbacks and UI transitions share the short state lock, never the file writer.
 final class GamePerformance: @unchecked Sendable {
     static let shared = GamePerformance()
     private let lock = NSLock()
+    private let writer = DispatchQueue(label: "game.performance.writer", qos: .utility)
+    private var generation = 0
+    var drawableGeneration: Int { lock.withLock { generation } }
+    private var tail = 0.0
     private let directory: URL
     private var output: URL?
     private var meta: [String: String] = [:]
@@ -86,6 +101,28 @@ final class GamePerformance: @unchecked Sendable {
     }
 
     func prepare(id: String?, metadata: [String: String]) {
+        writer.sync { reset(id: id, metadata: metadata) }
+    }
+
+    private func reset(id: String?, metadata: [String: String]) {
+        lock.withLock {
+            generation += 1
+            running = false
+            menu = false
+            previous = nil
+            total = FrameSample()
+            window = FrameSample()
+            segment = FrameSample()
+            frames = 0
+            invalid = 0
+            gaps = 0
+            unshown = 0
+            tail = 0
+            events = []
+            discardedEvents = 0
+        }
+        history = []
+        discarded = 0
         output = nil
         guard let id, !id.isEmpty else { return }
         let fm = FileManager.default
@@ -96,7 +133,7 @@ final class GamePerformance: @unchecked Sendable {
                 .filter { $0.lastPathComponent.count == 64 && $0.lastPathComponent != url.lastPathComponent }
                 .sorted { $0.lastModified > $1.lastModified }
             for item in old.dropFirst(7) { try? fm.removeItem(at: item) }
-            try Data(#"{"schema":1,"unavailable":"game not started"}"#.utf8).write(to: url, options: .atomic)
+            try Data(#"{"schema":1,"finished":false,"unavailable":"no checkpoint yet"}"#.utf8).write(to: url, options: .atomic)
             output = url
             meta = metadata
         } catch { output = nil }
@@ -110,17 +147,18 @@ final class GamePerformance: @unchecked Sendable {
 
     func begin(at time: Double, thermal: String, videoMB: Int? = nil) {
         guard output != nil else { return }
+        meta["thermalAtLaunch"] = thermal
+        if let videoMB { meta["plannedVideoMB"] = String(videoMB) }
         lock.withLock {
             start = time
             boundary = time
             lastFlush = time
+            generation += 1
             running = true
             event("launch", time)
             if !active { event("inactive", time) }
             if menu { event("menu", time) }
         }
-        meta["thermalAtLaunch"] = thermal
-        if let videoMB { meta["plannedVideoMB"] = String(videoMB) }
     }
 
     private func event(_ label: String, _ time: Double) {
@@ -133,6 +171,14 @@ final class GamePerformance: @unchecked Sendable {
             let a = newActive ?? active, m = newMenu ?? menu
             guard a != active || m != menu else { return }
             if running {
+                if let previous { tail = max(0, time - previous) }
+                if m && !menu && previous != nil {
+                    let token = generation
+                    writer.async { [self] in
+                        guard lock.withLock({ generation == token }) else { return }
+                        flush(at: time, thermal: nil, finished: false, force: true)
+                    }
+                }
                 if active != a { event(a ? "active" : "inactive", time) }
                 if menu != m { event(m ? "menu" : "resume", time) }
             }
@@ -143,28 +189,25 @@ final class GamePerformance: @unchecked Sendable {
         }
     }
 
-    func present(_ time: Double) {
+    func present(_ time: Double, token: Int? = nil) {
         lock.withLock {
-            guard running, active, !menu else { return }
+            guard running, active, !menu, token == nil || token == generation else { return }
             guard time.isFinite, time > 0 else { unshown += 1; return }
             guard time >= boundary, time > (previous ?? 0) else { invalid += 1; return }
             frames += 1
             defer { previous = time }
             guard let prior = previous else {
                 segment = FrameSample()
+                tail = 0
                 segmentStart = time
                 segmentEnd = time
                 event("firstPresent", time)
                 return
             }
             let dt = time - prior
-            guard dt <= 5 else {
-                segment = FrameSample()
-                segmentStart = time
-                segmentEnd = time
+            if dt >= 5 {
                 gaps += 1
-                event("gapOver5s", time)
-                return
+                event("freezeAtLeast5s", time)
             }
             total.add(dt)
             window.add(dt)
@@ -174,11 +217,16 @@ final class GamePerformance: @unchecked Sendable {
     }
 
     func checkpoint(at time: Double, thermal: String, finished: Bool = false) {
-        guard let output, finished || time - lastFlush >= 10 else { return }
+        writer.sync { flush(at: time, thermal: thermal, finished: finished, force: false) }
+    }
+
+    private func flush(at time: Double, thermal: String?, finished: Bool, force: Bool) {
+        guard let output, time >= lastFlush, finished || force || time - lastFlush >= 10 else { return }
         var report: [String: Any] = [:]
         var all = FrameSample(), recent = FrameSample(), uninterrupted = FrameSample()
         lock.withLock {
             guard running else { return }
+            let trailing = previous.map { max(0, time - $0) } ?? tail
             if finished { running = false; event("end", time) }
             all = total
             recent = window
@@ -189,7 +237,10 @@ final class GamePerformance: @unchecked Sendable {
                       "lastSegmentStartSecond": frames > 0 ? (segmentStart - start) as Any : NSNull(),
                       "lastSegmentEndSecond": frames > 0 ? (segmentEnd - start) as Any : NSNull(),
                       "notPresentedCallbacks": unshown, "outOfOrderOrStale": invalid,
-                      "gapsOver5s": gaps, "eventsElapsedMs": events, "olderEvents": discardedEvents,
+                      "activeFreezesAtLeast5s": gaps,
+                      "lastSegmentUnpairedTailMs": trailing * 1000,
+                      "lastSegmentIncomplete": segment.intervals == 0 || trailing >= 0.1,
+                      "tailAtLeast5s": trailing >= 5, "eventsElapsedMs": events, "olderEvents": discardedEvents,
                       "droppedFrames": NSNull(), "dropReason": "no submitted frame counter",
                       "source": "game drawable presentedTime; intervals, not input latency",
                       "onePercentLowRequiresIntervals": 100]
@@ -198,7 +249,7 @@ final class GamePerformance: @unchecked Sendable {
         var row = recent.metrics()
         row["fromSecond"] = lastFlush - start
         row["toSecond"] = time - start
-        row["thermalAtEnd"] = thermal
+        row["thermalAtEnd"] = thermal ?? "unavailable"
         history.append(row)
         if history.count > 180 { history.removeFirst(); discarded += 1 }
         lastFlush = time
@@ -212,7 +263,7 @@ final class GamePerformance: @unchecked Sendable {
         report["windows"] = history
         report["overall"] = all.metrics()
         report["lastActiveSegment"] = uninterrupted.metrics()
-        report["intervalPolicy"] = "exclude inactive, menu, gaps >5s; histogram 0.1ms then 1ms above 100ms"
+        report["intervalPolicy"] = "exclude inactive/menu; active stalls included; unpaired tail separate; histogram 0.1ms then 1ms; unresolved >=5s ranks null"
         if all.intervals == 0 { report["unavailable"] = "no continuous pair of displayed game frames" }
         do {
             try JSONSerialization.data(withJSONObject: report).write(to: output, options: .atomic)

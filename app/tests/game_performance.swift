@@ -60,15 +60,18 @@ import Foundation
         let result = try read(id)
         let all = result["overall"] as! Object
         let segment = result["lastActiveSegment"] as! Object
-        near(segment["meanFPS"], 60)
-        near(segment["measuredSeconds"], 1.0/60)
-        near(result["lastSegmentStartSecond"], 36)
-        near(all["meanFPS"], 60)
+        near(segment["meanFPS"], 2 / (6 + 1.0/60))
+        near(segment["measuredSeconds"], 6 + 1.0/60)
+        near(segment["maxMs"], 6000)
+        near(segment["longFreezeSeconds"], 6)
+        precondition(segment["atLeast100Ms"] as? Int == 1)
+        near(result["lastSegmentStartSecond"], 30)
+        near(all["meanFPS"], 602 / (6 + 601.0/60))
         near(all["p99Ms"], 16.7)
         near(result["medianRecentWindowFPS"], 60)
-        near(all["measuredSeconds"], 601.0/60)
-        precondition(all["intervals"] as? Int == 601 && result["presentedFrames"] as? Int == 604)
-        precondition(result["gapsOver5s"] as? Int == 1 && result["outOfOrderOrStale"] as? Int == 2)
+        near(all["measuredSeconds"], 6 + 601.0/60)
+        precondition(all["intervals"] as? Int == 602 && result["presentedFrames"] as? Int == 604)
+        precondition(result["activeFreezesAtLeast5s"] as? Int == 1 && result["outOfOrderOrStale"] as? Int == 2)
         precondition(result["notPresentedCallbacks"] as? Int == 2)
         let other = try read("different")
         precondition(other["unavailable"] != nil && other["configuration"] == nil)
@@ -92,7 +95,7 @@ import Foundation
             hud.presented(at: time)
             bench.present(time)
         }
-        bench.transition(menu: true, at: 65)
+        bench.transition(menu: true, at: 64.01)
         bench.checkpoint(at: 66, thermal: "fair", finished: true)
         let measured = try read("bench")
         let play = measured["lastActiveSegment"] as! Object
@@ -100,6 +103,38 @@ import Foundation
         near(play["meanFPS"], Double(hud.reading(now: 64).fps))
         near(play["medianMs"], (hud.reading(now: 64).frameMS! * 10).rounded() / 10)
         precondition(play["atLeast100Ms"] as? Int == 0)
+
+        precondition(measured["lastSegmentIncomplete"] as? Bool == false)
+        let stale = bench.drawableGeneration
+        bench.prepare(id: "bench", metadata: [:]) // refusal before the pool was acquired
+        let refused = try read("bench")
+        precondition(refused["overall"] == nil && refused["finished"] as? Bool == false)
+        bench.prepare(id: "bench", metadata: [:])
+        bench.begin(at: 100, thermal: "fair")
+        bench.present(100.1, token: stale)
+        bench.present(101, token: bench.drawableGeneration)
+        bench.present(106, token: bench.drawableGeneration)
+        bench.transition(menu: true, at: 112)
+        bench.checkpoint(at: 113, thermal: "fair") // synchronize with the menu writer
+        let partial = try read("bench")
+        precondition(partial["finished"] as? Bool == false && partial["presentedFrames"] as? Int == 2)
+        precondition(partial["lastSegmentIncomplete"] as? Bool == true)
+        near(partial["lastSegmentUnpairedTailMs"], 6000)
+        near((partial["overall"] as! Object)["longFreezeSeconds"], 5)
+        bench.checkpoint(at: 120, thermal: "fair", finished: true)
+        let ended = try read("bench")
+        near(ended["lastSegmentUnpairedTailMs"], 6000)
+        bench.prepare(id: "bench", metadata: [:])
+        bench.begin(at: 121, thermal: "fair")
+        bench.present(122)
+        bench.checkpoint(at: 132, thermal: "fair", finished: true)
+        let stalled = try read("bench")
+        precondition(stalled["tailAtLeast5s"] as? Bool == true)
+        near(stalled["lastSegmentUnpairedTailMs"], 10000)
+        var huge = FrameSample()
+        for i in 5...10005 { huge.add(Double(i)) }
+        near(huge.metrics()["maxMs"], 10005000)
+        precondition(huge.metrics()["medianMs"] as? Double == nil)
 
         let stress = GamePerformance(directory: root.appendingPathComponent("cache"))
         stress.prepare(id: "stress", metadata: [:])
@@ -116,7 +151,7 @@ import Foundation
         let last = try read("stress")
         precondition((last["windows"] as! [Object]).count == 180)
         precondition((last["eventsElapsedMs"] as! [String]).count == 128)
-        precondition(last["olderWindows"] as? Int == 2)
+        precondition(last["olderWindows"] as? Int == 3)
         print("PASS formulas, lifecycle, persistence, isolation, limits and concurrent callbacks")
     }
 }

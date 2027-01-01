@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Codex <codex@localhost>
+Date: Fri, 1 Jan 2027 23:50:47 +0300
+Subject: [PATCH] Winios: restore a window minimized during focus loss
+
+If normal selection has no candidate, request SW_RESTORE once for the saved window that went iconic inside deactivation. Check its process and activation policy again. Never send messages under the focus lock.
+
+Class: host-app
+Evidence: app/tests/winios_focus.py
+Offered-upstream: no
+---
+ app/Madeira/Winios/Winios.m | 39 +++++++++++++++++++++++++++++++++----
+ 1 file changed, 35 insertions(+), 4 deletions(-)
+
+diff --git a/app/Madeira/Winios/Winios.m b/app/Madeira/Winios/Winios.m
+index 76de07d..3cabe97 100644
+--- a/app/Madeira/Winios/Winios.m
++++ b/app/Madeira/Winios/Winios.m
+@@ -591,4 +591,5 @@ unsigned int winios_input_pending(void) {
+ extern HWND get_focus(void);
+ extern HWND NtUserSetFocus(HWND hwnd);
++extern int NtUserShowWindowAsync(HWND hwnd, int cmd);
+ extern HWND NtUserGetAncestor(HWND hwnd, UINT type);
+ extern int host_pads_release_all(void);   /* app HostIO hio_pads.c */
+@@ -601,4 +602,5 @@ unsigned int winios_input_pending(void) {
+ static pthread_mutex_t g_focus_lock = PTHREAD_MUTEX_INITIALIZER;
+ static int g_app_away;              /* between a focus loss and the focus back */
++static int g_minimized_on_loss;     /* one-shot, only a synchronous transition */
+ static HWND g_focus_saved;          /* the window the last focus loss deactivated */
+ static unsigned int g_focus_pid;    /* its Wine process */
+@@ -768,14 +770,36 @@ static int winios_focus_ready(const winios_input_event_t *e) {
+ }
+
++/* Only restore the saved game if deactivation itself minimized it and
++ * the ordinary picker found nothing. Keep modal and hidden windows alone.
++ * ShowWindowAsync may re-enter on the owner thread: never hold g_focus_lock. */
++#define WINIOS_MINIMIZED 0x20000000u
++static int winios_unminimize(HWND saved, unsigned int pid) {
++    winios_focus_window w = {0};
++    if (!saved || !pid) return 0;
++    w.hwnd = saved;
++    if (!get_window_thread(saved, &w.pid) || w.pid != pid) return 0;
++    w.style = get_window_long(saved, -16);
++    if (!(w.style & WINIOS_MINIMIZED)) return 0;
++    w.style &= ~WINIOS_MINIMIZED;
++    w.exstyle = get_window_long(saved, -20);
++    if (host_focus_pick(&w, 1, saved, pid) != 0 || !winios_fg_none(NtUserGetForegroundWindow())) return 0;
++    int ok = NtUserShowWindowAsync(saved, 9 /* SW_RESTORE */);
++    fprintf(stderr, "[winios] focus back: restore minimized window requested=%d\n", ok);
++    return ok;
++}
++
+ static void winios_drain_focus(int active) {
+     HWND fg = NtUserGetForegroundWindow(), prev = NULL, focus = NULL, target = NULL, saved;
+     unsigned int pid = 0;
+     double waited;
+-    int ok = 0, pads;
++    int ok = 0, pads, minimized;
+     pthread_mutex_lock(&g_focus_lock);
+     waited = g_focus_wait_since ? CACurrentMediaTime() - g_focus_wait_since : 0;
+     g_focus_wait_since = 0;
+     g_app_away = !active;
+-    if (!active) g_restore_since = g_child_until = 0;
++    if (!active) {
++        g_restore_since = g_child_until = 0;
++        g_minimized_on_loss = 0;
++    }
+     pthread_mutex_unlock(&g_focus_lock);
+     if (!active) {
+@@ -794,7 +818,10 @@ static void winios_drain_focus(int active) {
+         focus = get_focus();
+         get_window_thread(fg, &pid);
++        minimized = !!(get_window_long(fg, -16) & WINIOS_MINIMIZED);
+         ok = set_active_window(NULL, &prev, 0, 1, 0);
+         if (ok) {
++            minimized = !minimized && (get_window_long(fg, -16) & WINIOS_MINIMIZED);
+             pthread_mutex_lock(&g_focus_lock);
++            g_minimized_on_loss = minimized;
+             g_focus_saved = fg;
+             g_focus_pid = pid;
+@@ -811,4 +838,7 @@ static void winios_drain_focus(int active) {
+     pthread_mutex_lock(&g_focus_lock);
+     saved = g_focus_saved;
++    pid = g_focus_pid;
++    minimized = g_minimized_on_loss;
++    g_minimized_on_loss = 0;
+     g_restore_retry_at = 0;
+     if (winios_fg_none(fg) && (target = winios_focus_target(saved, g_focus_pid))) {
+@@ -820,7 +850,8 @@ static void winios_drain_focus(int active) {
+     if (!winios_fg_none(fg))
+         fprintf(stderr, "[winios] focus back: fg=%p kept (saved=%p)\n", fg, saved);
+-    else if (!target)
++    else if (!target) {
++        if (minimized && winios_unminimize(saved, pid)) return;
+         fprintf(stderr, "[winios] focus back: no window to activate (saved=%p)\n", saved);
+-    else
++    } else
+         winios_focus_restore(target, saved == target ? "focus back, the saved window" : "focus back, the topmost window");
+ }

@@ -32,4 +32,7 @@ with zipfile.ZipFile(next(line[4:] for line in result.splitlines() if line.start
     files = {Path(n).name: z.read(n) for n in z.namelist() if not n.endswith("/")}
     assert files["playport.log"] == b"fixture"
     assert json.loads(files["performance.json"])["overall"]["intervals"] == 602
-print("PASS ProblemReport.archive JSON and original log")
+    archive = json.loads(files["performance-history.json"])
+    assert archive["historySchema"] == 1 and 1 <= len(archive["runs"]) <= 6
+    assert archive["runs"][-1] == json.loads(files["performance.json"])
+print("PASS ProblemReport.archive latest, history and original log")

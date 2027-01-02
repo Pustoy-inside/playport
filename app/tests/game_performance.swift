@@ -7,8 +7,182 @@ import Foundation
         precondition(abs((a as! Double) - b) < 0.0001)
     }
 
+    private final class Samples: @unchecked Sendable {
+        private let lock = NSLock()
+        private var index = 0
+        func next() -> ProcessSample {
+            lock.withLock {
+                defer { index += 1 }
+                let i = index
+                return ProcessSample(time: 100 + Double(i) * 10.25,
+                                     footprint: [100, 150, 220, 220, nil][i],
+                                     available: [500, 450, 380, 380, nil][i],
+                                     user: i == 4 ? nil : Double(i) * 12,
+                                     system: Double(i), thermal: i < 3 ? "nominal" : "fair")
+            }
+        }
+    }
+
+    // Keep the count below the retention limit. Only the byte guard can evict
+    // the oldest valid run here. Padding models a future optional metric.
+    private static func byteCap(_ root: URL) throws {
+        let fm = FileManager.default
+        let base = root.appendingPathComponent(UUID().uuidString)
+        let cache = base.appendingPathComponent("cache")
+        defer { try? fm.removeItem(at: base) }
+        let recorder = GamePerformance(directory: cache)
+        let key = "byte-cap"
+        recorder.prepare(id: key, metadata: [:])
+        recorder.begin(at: 1, thermal: "nominal")
+        recorder.present(2)
+        recorder.present(3)
+        recorder.checkpoint(at: 4, thermal: "nominal", finished: true)
+        try recorder.attach(id: key, to: base)
+        let file = try fm.contentsOfDirectory(at: cache, includingPropertiesForKeys: nil)[0]
+        let latest = base.appendingPathComponent("performance.json")
+        let history = base.appendingPathComponent("performance-history.json")
+        var seed = try JSONSerialization.jsonObject(with: Data(contentsOf: latest)) as! Object
+        seed["padding"] = ""
+        let size = try JSONSerialization.data(withJSONObject: seed).count
+        let target = GamePerformance.maxBytes / 5 - 160
+        seed["padding"] = String(repeating: "x", count: target - size)
+        var runs = [Object]()
+        for index in 1...5 {
+            seed["fixtureIndex"] = index
+            runs.append(seed)
+        }
+        let valid = try JSONSerialization.data(withJSONObject: ["historySchema": 1, "runs": runs])
+        precondition(valid.count < GamePerformance.maxBytes && valid.count + size > GamePerformance.maxBytes)
+        try valid.write(to: file, options: .atomic)
+        func snapshots() throws -> [Object] {
+            try recorder.attach(id: key, to: base)
+            let data = try Data(contentsOf: history)
+            let disk = try Data(contentsOf: file)
+            precondition(data.count <= GamePerformance.maxBytes && disk.count <= GamePerformance.maxBytes)
+            return (try JSONSerialization.jsonObject(with: data) as! Object)["runs"] as! [Object]
+        }
+        let before = try snapshots()
+        precondition(before.count == 5)
+        recorder.prepare(id: key, metadata: [:])
+        let first = try snapshots()
+        precondition(first.count == 6)
+        recorder.begin(at: 10, thermal: "nominal")
+        recorder.present(11)
+        recorder.present(12)
+        recorder.checkpoint(at: 13, thermal: "nominal", finished: true)
+        let after = try snapshots()
+        precondition(after.count == 5 && after.compactMap { $0["fixtureIndex"] as? Int } == [2,3,4,5])
+        precondition(after.last?["finished"] as? Bool == true)
+        print("PASS byte cap: 5 valid runs + placeholder, then 4 retained + current")
+    }
+
+    private static func historyChecks(_ root: URL) throws {
+        let fm = FileManager.default
+        let base = root.appendingPathComponent(UUID().uuidString)
+        let cache = base.appendingPathComponent("cache")
+        try fm.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: base) }
+        let id = "private-fixture"
+        let fixture = Samples()
+        let first = GamePerformance(directory: cache, sample: fixture.next)
+        func load(_ key: String) throws -> [Object] {
+            try first.attach(id: key, to: base)
+            let data = try Data(contentsOf: base.appendingPathComponent("performance-history.json"))
+            precondition(data.count <= GamePerformance.maxBytes)
+            precondition(!String(decoding: data, as: UTF8.self).contains(id))
+            let archive = try JSONSerialization.jsonObject(with: data) as! Object
+            precondition(archive["historySchema"] as? Int == 1)
+            return archive["runs"] as! [Object]
+        }
+        first.prepare(id: id, metadata: ["backend": "dxmt"])
+        first.begin(at: 100, thermal: "nominal")
+        for i in 1...4 {
+            first.present(100 + Double(i))
+            first.checkpoint(at: 100 + Double(i) * 10, thermal: "nominal")
+        }
+        let initial = try load(id)
+        precondition(initial.count == 1 && initial[0]["finished"] as? Bool == false)
+        let rows = initial[0]["windows"] as! [Object]
+        let stats = rows.map { $0["process"] as! Object }
+        for i in 0..<4 {
+            near(rows[i]["fromSecond"], Double(i) * 10)
+            near(stats[i]["fromSecond"], Double(i) * 10.25)
+            near(stats[i]["toSecond"], Double(i+1) * 10.25)
+            near(stats[i]["wallSeconds"], 10.25)
+            near(stats[i]["deltaSystemCPUSeconds"], 1)
+        }
+        near(stats[0]["deltaUserCPUSeconds"], 12)
+        near(stats[0]["physFootprintBytes"], 150)
+        near(stats[1]["physFootprintBytes"], 220)
+        near(stats[2]["physFootprintBytes"], 220)
+        near(stats[2]["processAvailableBytes"], 380)
+        precondition(stats[2]["thermal"] as? String == "fair")
+        for key in ["physFootprintBytes", "processAvailableBytes", "deltaUserCPUSeconds", "userCPUSeconds"] {
+            precondition(stats[3][key] is NSNull)
+        }
+        let files = try fm.contentsOfDirectory(at: cache, includingPropertiesForKeys: nil)
+        precondition(files.count == 1 && files[0].lastPathComponent.count == 64)
+        let file = files[0]
+        // Recreate a v1 single-file cache left by the installed release.
+        let legacy = try Data(contentsOf: base.appendingPathComponent("performance.json"))
+        try legacy.write(to: file, options: .atomic)
+        let next = GamePerformance(directory: cache)
+        func run(_ key: String, _ n: Int, finished: Bool = true) {
+            next.prepare(id: key, metadata: [:])
+            next.begin(at: 1, thermal: "nominal")
+            for i in 1...n { next.present(1 + Double(i)/60) }
+            next.checkpoint(at: 12, thermal: "nominal", finished: finished)
+        }
+        run(id, 2)
+        let migrated = try load(id)
+        precondition(migrated.count == 2 && migrated[0]["finished"] as? Bool == false)
+        run(id, 3, finished: false)
+        run(id, 4)
+        let restarted = try load(id)
+        precondition(restarted.map { $0["finished"] as! Bool } == [false,true,false,true])
+        run("other", 20)
+        for i in 5...12 { run(id, i) }
+        let kept = try load(id)
+        precondition(kept.map { $0["presentedFrames"] as! Int } == Array(7...12))
+        let other = try load("other")
+        precondition(other.count == 1 && other[0]["presentedFrames"] as? Int == 20)
+        for bad in [Data("{".utf8), Data("[]".utf8), Data(repeating: 32, count: GamePerformance.maxBytes + 1)] {
+            try bad.write(to: file, options: .atomic)
+            let rejected = try load(id)
+            precondition(rejected.isEmpty)
+        }
+        run(id, 3)
+        let prior = try Data(contentsOf: file)
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: cache.path)
+        next.prepare(id: id, metadata: [:])
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cache.path)
+        let afterFailure = try Data(contentsOf: file)
+        precondition(prior == afterFailure)
+        next.prepare(id: id, metadata: [:])
+        next.begin(at: 1, thermal: "nominal")
+        DispatchQueue.concurrentPerform(iterations: 2) { worker in
+            for i in 1...30 {
+                if worker == 0 {
+                    next.present(Double(i))
+                    next.checkpoint(at: 1 + Double(i) * 10, thermal: "fair")
+                } else {
+                    try! next.attach(id: id, to: base)
+                    let latest = try! Data(contentsOf: base.appendingPathComponent("performance.json"))
+                    let bytes = try! Data(contentsOf: base.appendingPathComponent("performance-history.json"))
+                    let archive = try! JSONSerialization.jsonObject(with: bytes) as! Object
+                    let last = (archive["runs"] as! [Object]).last!
+                    let single = try! JSONSerialization.jsonObject(with: latest) as! Object
+                    precondition(NSDictionary(dictionary: last).isEqual(to: single))
+                }
+            }
+        }
+        print("PASS process timing, memory, migration, restart, retention, isolation, corrupt cache, atomic failure and concurrent export")
+    }
+
     static func main() async throws {
         let root = URL(fileURLWithPath: ".work/perftest", isDirectory: true)
+        try byteCap(root)
+        try historyChecks(root)
         let id = "synthetic-title"
         let report = GamePerformance.shared
         let config = GamePerformance.components(try Data(contentsOf: URL(fileURLWithPath: "app/artifacts.tsv")))

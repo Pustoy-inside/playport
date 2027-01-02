@@ -1,6 +1,57 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Foundation
 import CryptoKit
+import QuartzCore
+#if os(iOS)
+import HostIO
+#endif
+
+/// Process counters, sampled outside the render callback. CPU seconds can
+/// exceed wall seconds when more than one core is working.
+struct ProcessSample: Sendable {
+    let time: Double
+    let footprint, available: UInt64?
+    let user, system: Double?
+    let thermal: String
+
+    static func read() -> Self {
+        var footprint: UInt64?, available: UInt64?
+        #if os(iOS)
+        var memory = host_memory()
+        if host_memory_read(&memory) == 0 { footprint = memory.footprint }
+        if memory.available > 0 { available = memory.available }
+        #endif
+        var usage = rusage()
+        let valid = getrusage(RUSAGE_SELF, &usage) == 0
+        func cpu(_ t: timeval) -> Double? {
+            valid ? Double(t.tv_sec) + Double(t.tv_usec) / 1e6 : nil
+        }
+        let state: String
+        switch ProcessInfo.processInfo.thermalState {
+        case .nominal: state = "nominal"
+        case .fair: state = "fair"
+        case .serious: state = "serious"
+        case .critical: state = "critical"
+        @unknown default: state = "unavailable"
+        }
+        return Self(time: CACurrentMediaTime(), footprint: footprint, available: available,
+                    user: cpu(usage.ru_utime), system: cpu(usage.ru_stime), thermal: state)
+    }
+
+    func metrics(since prior: Self, start: Double) -> [String: Any] {
+        let wall = time - prior.time
+        func delta(_ current: Double?, _ old: Double?) -> Double? {
+            guard wall > 0, let current, let old, current >= old else { return nil }
+            return current - old
+        }
+        return ["fromSecond": prior.time - start, "toSecond": time - start,
+                "wallSeconds": wall > 0 ? wall as Any : NSNull(),
+                "physFootprintBytes": footprint as Any, "processAvailableBytes": available as Any,
+                "thermal": thermal, "userCPUSeconds": user as Any, "systemCPUSeconds": system as Any,
+                "deltaUserCPUSeconds": delta(user, prior.user) as Any,
+                "deltaSystemCPUSeconds": delta(system, prior.system) as Any]
+    }
+}
 
 /// Times come exclusively from the game layer's presented handler, in seconds.
 /// The histogram counts intervals, not display ticks or GPU submissions.
@@ -74,6 +125,12 @@ final class GamePerformance: @unchecked Sendable {
     var drawableGeneration: Int { lock.withLock { generation } }
     private var tail = 0.0
     private let directory: URL
+    private let sample: @Sendable () -> ProcessSample
+    private var previousSample: ProcessSample?
+    private var olderRuns: [Data] = []
+    static let maxRuns = 6
+    static let maxBytes = 1024 * 1024
+    private static let maxRunBytes = 256 * 1024
     private var output: URL?
     private var meta: [String: String] = [:]
     private var active = true, menu = false, running = false
@@ -90,7 +147,9 @@ final class GamePerformance: @unchecked Sendable {
     private var discarded = 0, discardedEvents = 0
 
     init(directory: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("GamePerformance-v1")) {
+        .appendingPathComponent("GamePerformance-v1"),
+         sample: @escaping @Sendable () -> ProcessSample = { ProcessSample.read() }) {
+        self.sample = sample
         self.directory = directory
     }
 
@@ -123,6 +182,8 @@ final class GamePerformance: @unchecked Sendable {
             events = []
             discardedEvents = 0
         }
+        previousSample = nil
+        olderRuns = []
         history = []
         discarded = 0
         output = nil
@@ -134,21 +195,70 @@ final class GamePerformance: @unchecked Sendable {
             let old = try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])
                 .filter { $0.lastPathComponent.count == 64 && $0.lastPathComponent != url.lastPathComponent }
                 .sorted { $0.lastModified > $1.lastModified }
+            olderRuns = Array(Self.load(url).suffix(Self.maxRuns - 1))
+            let initial = Data(#"{"schema":1,"finished":false,"unavailable":"no checkpoint yet"}"#.utf8)
+            try persist(initial, to: url)
             for item in old.dropFirst(7) { try? fm.removeItem(at: item) }
-            try Data(#"{"schema":1,"finished":false,"unavailable":"no checkpoint yet"}"#.utf8).write(to: url, options: .atomic)
             output = url
             meta = metadata
         } catch { output = nil }
     }
 
+    // Store one atomic snapshot per game, oldest first. The last slot is
+    // replaced at every flush, rotated only at prepare (including after a crash).
+    // Bound reads before decoding. A v1 single report becomes the first slot.
+    private static func load(_ url: URL) -> [Data] {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return [] }
+        defer { try? handle.close() }
+        guard let bytes = try? handle.read(upToCount: maxBytes + 1), bytes.count <= maxBytes,
+              let obj = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { return [] }
+        let runs: [[String: Any]]
+        if obj["historySchema"] as? Int == 1, let list = obj["runs"] as? [[String: Any]] {
+            runs = list
+        } else { runs = [obj] }
+        return runs.suffix(maxRuns).compactMap { run in
+            guard run["schema"] as? Int == 1, run["finished"] is Bool,
+                  (run["overall"] is [String: Any] && run["windows"] is [[String: Any]]) ||
+                  run["unavailable"] as? String == "no checkpoint yet",
+                  let data = try? JSONSerialization.data(withJSONObject: run),
+                  data.count <= maxRunBytes else { return nil }
+            return data
+        }
+    }
+
+    private static func archive(_ runs: [Data]) -> Data {
+        var data = Data(#"{"historySchema":1,"runs":["#.utf8)
+        for (i, run) in runs.enumerated() {
+            if i > 0 { data.append(44) }
+            data.append(run)
+        }
+        data.append(contentsOf: "]}".utf8)
+        return data
+    }
+
+    private func persist(_ latest: Data, to url: URL) throws {
+        guard latest.count <= Self.maxRunBytes else { throw CocoaError(.fileWriteOutOfSpace) }
+        while olderRuns.reduce(latest.count + 64, { $0 + $1.count }) > Self.maxBytes {
+            olderRuns.removeFirst()
+        }
+        try Self.archive(olderRuns + [latest]).write(to: url, options: .atomic)
+    }
+
     func attach(id: String, to folder: URL) throws {
-        let data = (try? Data(contentsOf: file(id))) ??
+        // One open file gives both attachments the same generation during a flush.
+        let runs = Self.load(file(id))
+        let data = runs.last ??
             Data(#"{"schema":1,"unavailable":"no cached session for this game","meanFPS":null}"#.utf8)
         try data.write(to: folder.appendingPathComponent("performance.json"), options: .atomic)
+        let archive = Self.archive(runs)
+        if archive.count <= Self.maxBytes {
+            try archive.write(to: folder.appendingPathComponent("performance-history.json"), options: .atomic)
+        }
     }
 
     func begin(at time: Double, thermal: String, videoMB: Int? = nil) {
         guard output != nil else { return }
+        previousSample = sample()
         meta["thermalAtLaunch"] = thermal
         if let videoMB { meta["plannedVideoMB"] = String(videoMB) }
         lock.withLock {
@@ -250,7 +360,12 @@ final class GamePerformance: @unchecked Sendable {
                       "onePercentLowRequiresIntervals": 100]
         }
         guard !report.isEmpty else { return }
+        let current = sample()
         var row = recent.metrics()
+        if let prior = previousSample {
+            row["process"] = current.metrics(since: prior, start: start)
+        }
+        previousSample = current
         row["fromSecond"] = lastFlush - start
         row["toSecond"] = time - start
         row["thermalAtEnd"] = thermal ?? "unavailable"
@@ -270,7 +385,7 @@ final class GamePerformance: @unchecked Sendable {
         report["intervalPolicy"] = "exclude inactive/menu; active stalls included; unpaired tail separate; histogram 0.1ms then 1ms; unresolved >=5s ranks null"
         if all.intervals == 0 { report["unavailable"] = "no continuous pair of displayed game frames" }
         do {
-            try JSONSerialization.data(withJSONObject: report).write(to: output, options: .atomic)
+            try persist(JSONSerialization.data(withJSONObject: report), to: output)
         } catch { return } // A previous atomic checkpoint remains readable.
     }
 }
